@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 
+	"golang.org/x/exp/collection/internal"
 	"golang.org/x/exp/collection/internal/fmtsort"
 )
 
@@ -44,7 +45,7 @@ type Map[K, V any] struct {
 	len    int                      // number of map entries
 	hasher maphash.Hasher[K]
 
-	_ noCopy
+	_ internal.NoCopy
 }
 
 // NewMap returns a new map that uses the specified hash
@@ -351,16 +352,3 @@ func formatSorted(entries []printed) string {
 	buf.WriteByte('}')
 	return buf.String()
 }
-
-// noCopy may be added to structs which must not be copied
-// after the first use.
-//
-// See https://golang.org/issues/8005#issuecomment-190753527
-// for details.
-//
-// Note that it must not be embedded, due to the Lock and Unlock methods.
-type noCopy struct{}
-
-// Lock is a no-op used by -copylocks checker from `go vet`.
-func (*noCopy) Lock()   {}
-func (*noCopy) Unlock() {}

@@ -1,0 +1,6 @@
+name = "heapproof"
+defaultTargets = ["HeapProof"]
+
+[[lean_lib]]
+name = "HeapProof"
+roots = ["Spec", "SpecTest"]
