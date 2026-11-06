@@ -8,23 +8,23 @@ import (
 	"slices"
 )
 
-func (d *differ) checkCompatible(otn *types.TypeName, old, new types.Type) {
+func (d *differ) checkCompatible(otn *types.TypeName, old, new types.Type, env *typeParamEnv) {
 	switch old := old.(type) {
 	case *types.Interface:
 		if new, ok := new.(*types.Interface); ok {
-			d.checkCompatibleInterface(otn, old, new)
+			d.checkCompatibleInterface(otn, old, new, env)
 			return
 		}
 
 	case *types.Struct:
 		if new, ok := new.(*types.Struct); ok {
-			d.checkCompatibleStruct(objectWithSide{otn, false}, old, new)
+			d.checkCompatibleStruct(objectWithSide{otn, false}, old, new, env)
 			return
 		}
 
 	case *types.Chan:
 		if new, ok := new.(*types.Chan); ok {
-			d.checkCompatibleChan(otn, old, new)
+			d.checkCompatibleChan(otn, old, new, env)
 			return
 		}
 
@@ -38,7 +38,7 @@ func (d *differ) checkCompatible(otn *types.TypeName, old, new types.Type) {
 		panic("unreachable")
 
 	default:
-		d.checkCorrespondence(objectWithSide{otn, false}, "", old, new)
+		d.checkCorrespondence(objectWithSide{otn, false}, "", old, new, env)
 		return
 
 	}
@@ -46,8 +46,8 @@ func (d *differ) checkCompatible(otn *types.TypeName, old, new types.Type) {
 	d.typeChanged(objectWithSide{otn, false}, "", old, new)
 }
 
-func (d *differ) checkCompatibleChan(otn *types.TypeName, old, new *types.Chan) {
-	d.checkCorrespondence(objectWithSide{otn, false}, ", element type", old.Elem(), new.Elem())
+func (d *differ) checkCompatibleChan(otn *types.TypeName, old, new *types.Chan, env *typeParamEnv) {
+	d.checkCorrespondence(objectWithSide{otn, false}, ", element type", old.Elem(), new.Elem(), env)
 	if old.Dir() != new.Dir() {
 		if new.Dir() == types.SendRecv {
 			d.compatible(objectWithSide{otn, false}, "", "removed direction")
@@ -110,15 +110,15 @@ var compatibleBasics = map[[2]types.BasicKind]bool{
 // TODO: must also check that if any methods were added or removed, every exposed
 // type in the package that implemented the interface in old still implements it in
 // new. Otherwise external assignments could fail.
-func (d *differ) checkCompatibleInterface(otn *types.TypeName, old, new *types.Interface) {
+func (d *differ) checkCompatibleInterface(otn *types.TypeName, old, new *types.Interface, env *typeParamEnv) {
 	// Method sets are checked in checkCompatibleDefined.
 
 	// Does the old interface have an unexported method?
 	if unexportedMethod(old) != nil {
-		d.checkMethodSet(otn, old, new, additionsCompatible)
+		d.checkMethodSet(otn, old, new, additionsCompatible, env)
 	} else {
 		// Perform an equivalence check, but with more information.
-		d.checkMethodSet(otn, old, new, additionsIncompatible)
+		d.checkMethodSet(otn, old, new, additionsIncompatible, env)
 		if u := unexportedMethod(new); u != nil {
 			d.incompatible(objectWithSide{otn, false}, u.Name(), "added unexported method")
 		}
@@ -152,9 +152,9 @@ func unexportedMethod(t *types.Interface) *types.Func {
 // struct.
 //
 // Field tags are ignored: they have no compile-time implications.
-func (d *differ) checkCompatibleStruct(obj objectWithSide, old, new *types.Struct) {
-	d.checkCompatibleObjectSets(obj, exportedFields(old), exportedFields(new))
-	d.checkCompatibleObjectSets(obj, exportedSelectableFields(old), exportedSelectableFields(new))
+func (d *differ) checkCompatibleStruct(obj objectWithSide, old, new *types.Struct, env *typeParamEnv) {
+	d.checkCompatibleObjectSets(obj, exportedFields(old), exportedFields(new), env)
+	d.checkCompatibleObjectSets(obj, exportedSelectableFields(old), exportedSelectableFields(new), env)
 	// Removing comparability from a struct is an incompatible change.
 	if types.Comparable(old) && !types.Comparable(new) {
 		d.incompatible(obj, "", "old is comparable, new is not")
@@ -245,14 +245,14 @@ func unambiguousFields(structs []*types.Struct) map[string]*types.Var {
 
 // Anything removed or change from the old set is an incompatible change.
 // Anything added to the new set is a compatible change.
-func (d *differ) checkCompatibleObjectSets(obj objectWithSide, old, new map[string]types.Object) {
+func (d *differ) checkCompatibleObjectSets(obj objectWithSide, old, new map[string]types.Object, env *typeParamEnv) {
 	for _, name := range slices.Sorted(maps.Keys(old)) {
 		oldo := old[name]
 		newo := new[name]
 		if newo == nil {
 			d.incompatible(obj, name, "removed")
 		} else {
-			d.checkCorrespondence(obj, name, oldo.Type(), newo.Type())
+			d.checkCorrespondence(obj, name, oldo.Type(), newo.Type(), env)
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(new)) {
@@ -262,9 +262,9 @@ func (d *differ) checkCompatibleObjectSets(obj objectWithSide, old, new map[stri
 	}
 }
 
-func (d *differ) checkCompatibleDefined(otn *types.TypeName, old *types.Named, new types.Type) {
+func (d *differ) checkCompatibleDefined(otn *types.TypeName, old *types.Named, new types.Type, env *typeParamEnv) {
 	// We've already checked that old and new correspond.
-	d.checkCompatible(otn, old.Underlying(), new.Underlying())
+	d.checkCompatible(otn, old.Underlying(), new.Underlying(), env)
 	// If there are different kinds of types (e.g. struct and interface), don't bother checking
 	// the method sets.
 	if reflect.TypeOf(old.Underlying()) != reflect.TypeOf(new.Underlying()) {
@@ -276,8 +276,8 @@ func (d *differ) checkCompatibleDefined(otn *types.TypeName, old *types.Named, n
 	}
 
 	// A new method set is compatible with an old if the new exported methods are a superset of the old.
-	d.checkMethodSet(otn, old, new, additionsCompatible)
-	d.checkMethodSet(otn, types.NewPointer(old), types.NewPointer(new), additionsCompatible)
+	d.checkMethodSet(otn, old, new, additionsCompatible, env)
+	d.checkMethodSet(otn, types.NewPointer(old), types.NewPointer(new), additionsCompatible, env)
 }
 
 const (
@@ -285,7 +285,7 @@ const (
 	additionsIncompatible = false
 )
 
-func (d *differ) checkMethodSet(otn *types.TypeName, oldt, newt types.Type, addcompat bool) {
+func (d *differ) checkMethodSet(otn *types.TypeName, oldt, newt types.Type, addcompat bool, env *typeParamEnv) {
 	// TODO: find a way to use checkCompatibleObjectSets for this.
 	oldMethodSet := exportedMethods(oldt)
 	newMethodSet := exportedMethods(newt)
@@ -324,7 +324,13 @@ func (d *differ) checkMethodSet(otn *types.TypeName, oldt, newt types.Type, addc
 			if !hasPointerReceiver(oldMethod) && hasPointerReceiver(newMethod) {
 				obj = objectWithSide{newMethod, true}
 			}
-			d.checkCorrespondence(obj, "", oldMethod.Type(), newMethod.Type())
+			oldSig := oldMethod.(*types.Func).Signature()
+			newSig := newMethod.(*types.Func).Signature()
+			menv, ok := env.extend(recvTypeParams(oldt, oldSig), recvTypeParams(newt, newSig))
+			if !ok {
+				panic("receiver type parameter lists have different lengths")
+			}
+			d.checkCorrespondence(obj, "", oldSig, newSig, menv)
 		}
 	}
 
@@ -359,6 +365,7 @@ func receiverType(method types.Object) types.Type {
 }
 
 func receiverNamedType(method types.Object) *types.Named {
+	// TODO(jba) use Func.RecvBase when go.dev/issue/81715 is accepted.
 	switch t := types.Unalias(receiverType(method)).(type) {
 	case *types.Pointer:
 		return types.Unalias(t.Elem()).(*types.Named)
@@ -372,4 +379,36 @@ func receiverNamedType(method types.Object) *types.Named {
 func hasPointerReceiver(method types.Object) bool {
 	_, ok := types.Unalias(receiverType(method)).(*types.Pointer)
 	return ok
+}
+
+// recvTypeParams returns the type parameters in scope for a method signature
+// in the method set of t.
+func recvTypeParams(t types.Type, sig *types.Signature) *types.TypeParamList {
+	if p, ok := types.Unalias(t).(*types.Pointer); ok {
+		t = p.Elem()
+	}
+	n, ok := types.Unalias(t).(*types.Named)
+	if !ok || isInstantiated(n) {
+		return nil
+	}
+	// Before Go 1.27, go/types's Named.expandMethod did not clear
+	// Signature.RecvTypeParams when instantiating methods on an instantiated
+	// receiver. As a result, on Go 1.26 a promoted method from an embedded
+	// generic type (such as embed[T].M promoted to Box[T]) still carries the
+	// embedded type's stale RecvTypeParams even though its signature has
+	// already been substituted with Box's type parameters. Only return
+	// sig.RecvTypeParams() if sig's receiver is actually an uninstantiated
+	// direct receiver on n (its receiver type arguments are sig's own
+	// receiver type parameters).
+	if rps := sig.RecvTypeParams(); rps.Len() > 0 {
+		recv := types.Unalias(sig.Recv().Type())
+		if p, ok := recv.(*types.Pointer); ok {
+			recv = types.Unalias(p.Elem())
+		}
+		if rn, ok := recv.(*types.Named); ok && rn.Obj() == n.Obj() &&
+			rn.TypeArgs().Len() == rps.Len() && rn.TypeArgs().At(0) == rps.At(0) {
+			return rps
+		}
+	}
+	return n.TypeParams()
 }

@@ -115,3 +115,42 @@ type RepeatEmbedm struct {
 	// i RepeatEmbedm.A: changed from int to bool
 	Embedm
 }
+
+// Promoted vs. direct methods on generic types:
+
+// both
+type embedGeneric[E any] struct{}
+
+func (embedGeneric[E]) M(E) {}
+
+type embedGeneric2[E1, E2 any] struct{}
+
+func (embedGeneric2[E1, E2]) M(E1, E2) {}
+
+// old
+type Box1[T any] struct{ embedGeneric[T] }
+type Box2[T any] struct{}
+
+func (Box2[T]) M(T) {}
+
+type Box3[T, U any] struct{ embedGeneric2[U, T] }
+type Box4[T, U any] struct{ embedGeneric2[T, U] }
+
+// new
+// OK: swapping embedded and direct methods on generic types
+type Box1[T any] struct{}
+
+func (Box1[T]) M(T) {}
+
+type Box2[T any] struct{ embedGeneric[T] }
+
+// OK: promoted method with swapped type args replaced by matching direct method
+type Box3[T, U any] struct{}
+
+func (Box3[T, U]) M(U, T) {}
+
+// Incompatible: direct method swaps the type parameter order
+type Box4[T, U any] struct{}
+
+// i embedGeneric2[T, U].M: changed from func(T, U) to func(U, T)
+func (Box4[T, U]) M(U, T) {}

@@ -3,7 +3,6 @@ package apidiff
 import (
 	"fmt"
 	"go/types"
-	"maps"
 	"sort"
 )
 
@@ -16,7 +15,7 @@ import (
 // This is not a pure function. If we come across named types while traversing,
 // we establish correspondence.
 func (d *differ) correspond(old, new types.Type) bool {
-	return d.corr(old, new, nil)
+	return d.corr(old, new, nil, nil)
 }
 
 // corr determines whether old and new correspond. The argument p is a list of
@@ -27,9 +26,13 @@ func (d *differ) correspond(old, new types.Type) bool {
 // parameters than the old, compare all the old ones before returning false.
 //
 // Compare this to the implementation of go/types.Identical.
-func (d *differ) corr(old, new types.Type, p *ifacePair) bool {
-	old = types.Unalias(old)
-	new = types.Unalias(new)
+func (d *differ) corr(old, new types.Type, p *ifacePair, env *typeParamEnv) bool {
+	if !isUninstantiatedGenericAlias(old) {
+		old = types.Unalias(old)
+	}
+	if !isUninstantiatedGenericAlias(new) {
+		new = types.Unalias(new)
+	}
 	// Structure copied from types.Identical.
 	switch old := old.(type) {
 	case *types.Basic:
@@ -39,52 +42,45 @@ func (d *differ) corr(old, new types.Type, p *ifacePair) bool {
 
 	case *types.Array:
 		if new, ok := new.(*types.Array); ok {
-			return d.corr(old.Elem(), new.Elem(), p) && old.Len() == new.Len()
+			return d.corr(old.Elem(), new.Elem(), p, env) && old.Len() == new.Len()
 		}
 
 	case *types.Slice:
 		if new, ok := new.(*types.Slice); ok {
-			return d.corr(old.Elem(), new.Elem(), p)
+			return d.corr(old.Elem(), new.Elem(), p, env)
 		}
 
 	case *types.Map:
 		if new, ok := new.(*types.Map); ok {
-			return d.corr(old.Key(), new.Key(), p) && d.corr(old.Elem(), new.Elem(), p)
+			return d.corr(old.Key(), new.Key(), p, env) && d.corr(old.Elem(), new.Elem(), p, env)
 		}
 
 	case *types.Chan:
 		if new, ok := new.(*types.Chan); ok {
-			return d.corr(old.Elem(), new.Elem(), p) && old.Dir() == new.Dir()
+			return d.corr(old.Elem(), new.Elem(), p, env) && old.Dir() == new.Dir()
 		}
 
 	case *types.Pointer:
 		if new, ok := new.(*types.Pointer); ok {
-			return d.corr(old.Elem(), new.Elem(), p)
+			return d.corr(old.Elem(), new.Elem(), p, env)
 		}
 
 	case *types.Signature:
 		if new, ok := new.(*types.Signature); ok {
-			if old.TypeParams().Len() > 0 || new.TypeParams().Len() > 0 {
-				// Comparing constraints, parameters, or results below may recursively
-				// compare other generic signatures (for example, when establishing
-				// correspondence for a named parameter type checks its method set).
-				// Save and restore sigTypeParams so an inner comparison cannot overwrite
-				// the outer signature's type parameter mappings, while still keeping outer
-				// mappings visible to nested non-generic func types.
-				prev := maps.Clone(d.sigTypeParams)
-				defer func() { d.sigTypeParams = prev }()
-				d.recordSigTypeParams(old.TypeParams(), new.TypeParams())
+			env, ok = env.extend(old.TypeParams(), new.TypeParams())
+			if !ok {
+				return false
 			}
-			tp := d.typeParamListsCorrespond(old.TypeParams(), new.TypeParams())
-			pe := d.corr(old.Params(), new.Params(), p)
-			re := d.corr(old.Results(), new.Results(), p)
+			tp := d.typeParamListsCorrespond(old.TypeParams(), new.TypeParams(), env)
+			pe := d.corr(old.Params(), new.Params(), p, env)
+			re := d.corr(old.Results(), new.Results(), p, env)
 			return old.Variadic() == new.Variadic() && tp && pe && re
 		}
 
 	case *types.Tuple:
 		if new, ok := new.(*types.Tuple); ok {
 			for i := 0; i < old.Len(); i++ {
-				if i >= new.Len() || !d.corr(old.At(i).Type(), new.At(i).Type(), p) {
+				if i >= new.Len() || !d.corr(old.At(i).Type(), new.At(i).Type(), p, env) {
 					return false
 				}
 			}
@@ -101,8 +97,8 @@ func (d *differ) corr(old, new types.Type, p *ifacePair) bool {
 				nf := new.Field(i)
 				if of.Anonymous() != nf.Anonymous() ||
 					old.Tag(i) != new.Tag(i) ||
-					!d.corr(of.Type(), nf.Type(), p) ||
-					!d.corrFieldNames(of, nf) {
+					!d.corr(of.Type(), nf.Type(), p, env) ||
+					!d.corrFieldNames(of, nf, env) {
 					return false
 				}
 			}
@@ -126,27 +122,30 @@ func (d *differ) corr(old, new types.Type, p *ifacePair) bool {
 					return false
 				}
 				nm := newms[i]
-				if d.methodID(om) != d.methodID(nm) || !d.corr(om.Type(), nm.Type(), q) {
+				if d.methodID(om) != d.methodID(nm) || !d.corr(om.Type(), nm.Type(), q, env) {
 					return false
 				}
 			}
 			return old.NumMethods() == new.NumMethods()
 		}
 
+	case *types.Alias:
+		if new, ok := new.(*types.Alias); ok {
+			env, ok = env.extend(old.TypeParams(), new.TypeParams())
+			if !ok {
+				return false
+			}
+			tp := d.typeParamListsCorrespond(old.TypeParams(), new.TypeParams(), env)
+			rhs := d.corr(types.Unalias(old), types.Unalias(new), p, env)
+			return tp && rhs
+		}
+
 	case *types.Named:
-		return d.establishCorrespondence(old, new)
+		return d.establishCorrespondence(old, new, env)
 
 	case *types.TypeParam:
 		if new, ok := new.(*types.TypeParam); ok {
-			if target, ok := d.sigTypeParams[old]; ok {
-				return new == target
-			}
-			if _, ok := d.sigTypeParams[new]; ok {
-				return false
-			}
-			if old.Index() == new.Index() {
-				return true
-			}
+			return env.get(old) == new
 		}
 
 	default:
@@ -155,43 +154,16 @@ func (d *differ) corr(old, new types.Type, p *ifacePair) bool {
 	return false
 }
 
-// recordSigTypeParams records a bidirectional positional mapping in d.sigTypeParams
-// between the signature type parameter lists tps1 and tps2 (mapping to nil when
-// one list is longer than the other).
-//
-// Comparing TypeParam.Index() alone is not sufficient because a generic method
-// on a generic type has two independent type parameter lists—the receiver's
-// type parameters and the method signature's type parameters—both of which
-// are 0-indexed. Recording signature type parameters explicitly ensures a
-// signature type parameter at index i cannot match a receiver type parameter
-// that also has index i.
-func (d *differ) recordSigTypeParams(tps1, tps2 *types.TypeParamList) {
-	for i := 0; i < tps1.Len(); i++ {
-		var target *types.TypeParam
-		if i < tps2.Len() {
-			target = tps2.At(i)
-		}
-		d.sigTypeParams[tps1.At(i)] = target
-	}
-	for i := 0; i < tps2.Len(); i++ {
-		var target *types.TypeParam
-		if i < tps1.Len() {
-			target = tps1.At(i)
-		}
-		d.sigTypeParams[tps2.At(i)] = target
-	}
-}
-
 // Compare old and new field names. We are determining correspondence across packages,
 // so just compare names, not packages. For an unexported, embedded field of named
 // type (non-named embedded fields are possible with aliases), we check that the type
 // names correspond. We check the types for correspondence before this is called, so
 // we've established correspondence.
-func (d *differ) corrFieldNames(of, nf *types.Var) bool {
+func (d *differ) corrFieldNames(of, nf *types.Var, env *typeParamEnv) bool {
 	if of.Anonymous() && nf.Anonymous() && !of.Exported() && !nf.Exported() {
 		if on, ok := of.Type().(*types.Named); ok {
 			nn := nf.Type().(*types.Named)
-			return d.establishCorrespondence(on, nn)
+			return d.establishCorrespondence(on, nn, env)
 		}
 	}
 	return of.Name() == nf.Name()
@@ -204,7 +176,7 @@ func (d *differ) corrFieldNames(of, nf *types.Var) bool {
 // declaration is compatible with old and records its correspondence.
 // Otherwise, it checks that new is equivalent to the previously recorded
 // type corresponding to old.
-func (d *differ) establishCorrespondence(old *types.Named, new types.Type) bool {
+func (d *differ) establishCorrespondence(old *types.Named, new types.Type, env *typeParamEnv) bool {
 	oldname := old.Obj()
 	// If there already is a corresponding new type for old, check that they
 	// are the same.
@@ -283,11 +255,13 @@ func (d *differ) establishCorrespondence(old *types.Named, new types.Type) bool 
 			if !d.correspond(old.Origin(), new.Origin()) {
 				return false
 			}
-			if !d.typeListsCorrespond(old.TypeArgs(), newn.TypeArgs()) {
+			if !d.typeListsCorrespond(old.TypeArgs(), newn.TypeArgs(), env) {
 				return false
 			}
 		} else {
-			if !d.typeParamListsCorrespond(old.TypeParams(), newn.TypeParams()) {
+			var ok bool
+			env, ok = env.extend(old.TypeParams(), newn.TypeParams())
+			if !ok || !d.typeParamListsCorrespond(old.TypeParams(), newn.TypeParams(), env) {
 				return false
 			}
 		}
@@ -303,16 +277,16 @@ func (d *differ) establishCorrespondence(old *types.Named, new types.Type) bool 
 	// If there is no correspondence, create one.
 	d.correspondMap.Set(old, new)
 	// Check that the corresponding types are compatible.
-	d.checkCompatibleDefined(oldname, old, new)
+	d.checkCompatibleDefined(oldname, old, new, env)
 	return true
 }
 
-func (d *differ) typeListsCorrespond(tl1, tl2 *types.TypeList) bool {
+func (d *differ) typeListsCorrespond(tl1, tl2 *types.TypeList, env *typeParamEnv) bool {
 	if tl1.Len() != tl2.Len() {
 		return false
 	}
 	for i := 0; i < tl1.Len(); i++ {
-		if !d.correspond(tl1.At(i), tl2.At(i)) {
+		if !d.corr(tl1.At(i), tl2.At(i), nil, env) {
 			return false
 		}
 	}
@@ -321,12 +295,12 @@ func (d *differ) typeListsCorrespond(tl1, tl2 *types.TypeList) bool {
 
 // Two list of type parameters correspond if they are the same length, and
 // the constraints of corresponding type parameters correspond.
-func (d *differ) typeParamListsCorrespond(tps1, tps2 *types.TypeParamList) bool {
+func (d *differ) typeParamListsCorrespond(tps1, tps2 *types.TypeParamList, env *typeParamEnv) bool {
 	if tps1.Len() != tps2.Len() {
 		return false
 	}
 	for i := 0; i < tps1.Len(); i++ {
-		if !d.correspond(tps1.At(i).Constraint(), tps2.At(i).Constraint()) {
+		if !d.corr(tps1.At(i).Constraint(), tps2.At(i).Constraint(), nil, env) {
 			return false
 		}
 	}
@@ -367,4 +341,49 @@ func (p *ifacePair) identical(q *ifacePair) bool {
 // isInstantiated reports whether t is instantiated from a generic type.
 func isInstantiated(t *types.Named) bool {
 	return t.Origin() != t
+}
+
+// isUninstantiatedGenericAlias reports whether t is a generic alias type that
+// has not been instantiated.
+func isUninstantiatedGenericAlias(t types.Type) bool {
+	a, ok := t.(*types.Alias)
+	return ok && a.TypeParams().Len() > 0 && a.TypeArgs().Len() == 0
+}
+
+// A typeParamEnv is a mapping from old type parameters
+// to their corresponding new type parameters.
+type typeParamEnv struct {
+	m    map[*types.TypeParam]*types.TypeParam // old tparam -> new tparam
+	next *typeParamEnv
+}
+
+// extend returns a new typeParamEnv based on e that maps each type parameter
+// in tps1 to the corresponding type parameter in tps2.
+// It returns (nil, false) if tps1 and tps2 have different lengths.
+// If both lists are empty, it returns (e, true).
+func (e *typeParamEnv) extend(tps1, tps2 *types.TypeParamList) (*typeParamEnv, bool) {
+	if tps1.Len() != tps2.Len() {
+		return nil, false
+	}
+	if tps1.Len() == 0 {
+		return e, true
+	}
+	m := make(map[*types.TypeParam]*types.TypeParam, tps1.Len())
+	for i := range tps1.Len() {
+		m[tps1.At(i)] = tps2.At(i)
+	}
+	return &typeParamEnv{
+		m:    m,
+		next: e,
+	}, true
+}
+
+// get returns the type parameter mapped to tp in e, or nil if none.
+func (e *typeParamEnv) get(tp *types.TypeParam) *types.TypeParam {
+	for ; e != nil; e = e.next {
+		if target, ok := e.m[tp]; ok {
+			return target
+		}
+	}
+	return nil
 }

@@ -44,3 +44,30 @@ type R = t3
 // i (*R).P: removed
 func (R) M()  {}
 func (*R) P() {}
+
+// Generic type aliases:
+
+// both
+// OK: identical generic alias
+type GA[T any] = []T
+
+// old
+type GA2[T any] = []T
+type GA3[T, U comparable] = map[T]U
+
+// new
+// OK: type param rename
+type GA2[U any] = []U
+
+// i GA3: changed from map[T]U to map[U]T
+type GA3[T, U comparable] = map[U]T
+
+// TODO: handle an unexported generic type aliased by an exported generic alias
+// and then replaced by a defined generic type of the same name:
+//
+//	// old
+//	type s[T any] struct{ X T }
+//	type A[T any] = s[T]
+//
+//	// new
+//	type A[T any] struct{ X T }

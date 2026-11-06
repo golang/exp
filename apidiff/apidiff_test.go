@@ -24,7 +24,7 @@ import (
 )
 
 // The version to write into the go.mod file used to load the packages being tested.
-const testGoVersion = "1.22"
+const testGoVersion = "1.24"
 
 func TestModuleChanges(t *testing.T) {
 	packagestest.TestAll(t, testModuleChanges)

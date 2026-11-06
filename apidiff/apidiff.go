@@ -114,7 +114,6 @@ type differ struct {
 	// The keys are *types.Named.
 	// The values can be either named types or basic types.
 	correspondMap typeutil.Map
-	sigTypeParams map[*types.TypeParam]*types.TypeParam
 
 	// Messages.
 	incompatibles messageSet
@@ -125,7 +124,6 @@ func newDiffer(old, new *types.Package) *differ {
 	return &differ{
 		old:           old,
 		new:           new,
-		sigTypeParams: map[*types.TypeParam]*types.TypeParam{},
 		incompatibles: messageSet{},
 		compatibles:   messageSet{},
 	}
@@ -243,23 +241,23 @@ func (d *differ) checkObjects(old, new types.Object) {
 		}
 	case *types.Var:
 		if new, ok := new.(*types.Var); ok {
-			d.checkCorrespondence(objectWithSide{old, false}, "", old.Type(), new.Type())
+			d.checkCorrespondence(objectWithSide{old, false}, "", old.Type(), new.Type(), nil)
 			return
 		}
 	case *types.Func:
 		switch new := new.(type) {
 		case *types.Func:
-			d.checkCorrespondence(objectWithSide{old, false}, "", old.Type(), new.Type())
+			d.checkCorrespondence(objectWithSide{old, false}, "", old.Type(), new.Type(), nil)
 			return
 		case *types.Var:
 			d.compatible(objectWithSide{old, false}, "", "changed from func to var")
-			d.checkCorrespondence(objectWithSide{old, false}, "", old.Type(), new.Type())
+			d.checkCorrespondence(objectWithSide{old, false}, "", old.Type(), new.Type(), nil)
 			return
 
 		}
 	case *types.TypeName:
 		if new, ok := new.(*types.TypeName); ok {
-			d.checkCorrespondence(objectWithSide{old, false}, "", old.Type(), new.Type())
+			d.checkCorrespondence(objectWithSide{old, false}, "", old.Type(), new.Type(), nil)
 			return
 		}
 	default:
@@ -301,8 +299,8 @@ func objectKindString(obj types.Object) string {
 	}
 }
 
-func (d *differ) checkCorrespondence(obj objectWithSide, part string, old, new types.Type) {
-	if !d.correspond(old, new) {
+func (d *differ) checkCorrespondence(obj objectWithSide, part string, old, new types.Type, env *typeParamEnv) {
+	if !d.corr(old, new, nil, env) {
 		d.typeChanged(obj, part, old, new)
 	}
 }
