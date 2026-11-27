@@ -734,6 +734,9 @@ func (s MapSpan[K, V]) String() string {
 // Nth returns the key and value at index i within s.
 // It panics if i < 0 or i >= s.Len().
 func (s MapSpan[K, V]) Nth(i int) (K, V) {
+	if i < 0 || i >= s.Len() {
+		panic("index out of range")
+	}
 	return s.m.root.nth(s.minNode().rank() + i)
 }
 

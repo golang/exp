@@ -31,6 +31,87 @@ func TestLookup(t *testing.T) {
 	}
 }
 
+// panics reports whether calling f causes a panic.
+func panics(f func()) (panicked bool) {
+	defer func() {
+		panicked = recover() != nil
+	}()
+	f()
+	return false
+}
+
+func TestSpanNthOutOfRange(t *testing.T) {
+	tests := []struct {
+		name string
+		keys []int
+		span func(*Map[int, int]) MapSpan[int, int]
+		i    int
+	}{
+		{
+			name: "Above(0)",
+			keys: []int{0, 1},
+			span: func(m *Map[int, int]) MapSpan[int, int] {
+				return m.Above(0)
+			},
+			i: -1,
+		},
+		{
+			name: "To(1)",
+			keys: []int{1, 2, 3},
+			span: func(m *Map[int, int]) MapSpan[int, int] {
+				return m.To(1)
+			},
+			i: 1,
+		},
+		{
+			name: "From(2)",
+			keys: []int{1, 2, 3},
+			span: func(m *Map[int, int]) MapSpan[int, int] {
+				return m.From(2)
+			},
+			i: -1,
+		},
+		{
+			name: "From(4)",
+			keys: []int{1, 2, 3},
+			span: func(m *Map[int, int]) MapSpan[int, int] {
+				return m.From(4)
+			},
+			i: 0,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := NewMap[int, int](cmp.Compare)
+			for _, k := range tt.keys {
+				m.Set(k, k)
+			}
+
+			s := tt.span(m)
+			if !panics(func() {
+				s.Nth(tt.i)
+			}) {
+				t.Errorf("Map%v.%s.Nth(%d) did not panic", tt.keys, tt.name, tt.i)
+			}
+		})
+	}
+}
+
+func TestSetSpanNthOutOfRange(t *testing.T) {
+	set := NewSet(cmp.Compare[int])
+	for _, e := range []int{10, 20, 30} {
+		set.Insert(e)
+	}
+
+	s := set.Below(20)
+	if !panics(func() {
+		s.Nth(1)
+	}) {
+		t.Errorf("Set[10 20 30].Below(20).Nth(1) did not panic")
+	}
+}
+
 // permute populates a Map[int, int] with a permutation of
 // the integers [0, n-1], as an input to tests.
 //
