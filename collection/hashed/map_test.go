@@ -5,6 +5,8 @@
 package hashed_test
 
 import (
+	"hash/maphash"
+	"runtime"
 	"slices"
 	"testing"
 
@@ -181,4 +183,29 @@ func TestNilMapPanics(t *testing.T) {
 	panics("Clear", func() { m.Clear() })
 	panics("String", func() { _ = m.String() })
 	panics("Clone", func() { m.Clone() })
+}
+
+// TestChurnMemory checks that a map does not grow without bound
+// when many distinct keys pass through it but few stay.
+func TestChurnMemory(t *testing.T) {
+	heapAlloc := func() int64 {
+		runtime.GC()
+		var ms runtime.MemStats
+		runtime.ReadMemStats(&ms)
+		return int64(ms.HeapAlloc)
+	}
+
+	const n = 100_000
+	before := heapAlloc()
+	m := hashed.NewMap[int, int](maphash.ComparableHasher[int]{})
+	for i := range n {
+		m.Set(i, i)
+		m.Delete(i)
+	}
+	grew := heapAlloc() - before
+	runtime.KeepAlive(m)
+	if grew > 1<<20 {
+		t.Errorf("after %d Set+Delete pairs of distinct keys, an empty map (Len %d) holds %.1f MB, want < 1 MB",
+			n, m.Len(), float64(grew)/(1<<20))
+	}
 }

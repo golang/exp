@@ -186,10 +186,32 @@ func (m *Map[K, V]) Delete(key K) (prev V, deleted bool) {
 			prev := e.value
 			bucket[i] = entry[K, V]{}
 			m.len--
+
+			// Shrink once most buckets must be empty.
+			// The slack of 8 spares small maps.
+			if len(m.table) > 2*m.len+8 {
+				m.shrink()
+			}
 			return prev, true
 		}
 	}
 	return *new(V), false
+}
+
+// shrink replaces the table with one that omits the empty buckets.
+// It builds a new table rather than deleting from the old one so
+// that an iterator, still ranging over the old, visits no bucket twice.
+func (m *Map[K, V]) shrink() {
+	table := make(map[uint64][]entry[K, V], m.len)
+	for hash, bucket := range m.table {
+		for i := range bucket {
+			if bucket[i].used {
+				table[hash] = bucket
+				break
+			}
+		}
+	}
+	m.table = table
 }
 
 // DeleteFunc removes each map entry for which del returns true.

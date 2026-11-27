@@ -70,3 +70,41 @@ func TestIterationMutation(t *testing.T) {
 		t.Errorf("iteration ended early: count=%d", count)
 	}
 }
+
+// mod16Hasher hashes an int by its value mod 16,
+// so keys that differ by a multiple of 16 share a bucket.
+type mod16Hasher struct{}
+
+func (mod16Hasher) Hash(h *maphash.Hash, k int) { h.WriteByte(byte(k % 16)) }
+func (mod16Hasher) Equal(x, y int) bool         { return x == y }
+
+// TestIterationRefill checks that no entry is yielded twice when the
+// loop body empties the map and then refills the iterator's bucket.
+func TestIterationRefill(t *testing.T) {
+	// Failure depends on the random iteration order, so try many times.
+	for range 1000 {
+		m := hashed.NewMap[int, int](mod16Hasher{})
+		for k := range 16 {
+			m.Set(k, 0)
+		}
+		var keys []int
+		for k := range m.Keys() {
+			keys = append(keys, k)
+			if len(keys) > 1 {
+				continue
+			}
+			for k := range 16 {
+				m.Delete(k)
+			}
+			m.Set(k+16, 0)
+			m.Set(k+32, 0)
+		}
+		seen := make(map[int]bool)
+		for _, k := range keys {
+			if seen[k] {
+				t.Fatalf("Keys yielded %v: key %d twice", keys, k)
+			}
+			seen[k] = true
+		}
+	}
+}
