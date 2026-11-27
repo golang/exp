@@ -86,7 +86,10 @@ type Set[K any] interface {
 func UnmarshalMap[M, K, V any](dec *jsontext.Decoder, m Map[K, V], newSet func() Set[K]) error {
 	switch kind := dec.PeekKind(); kind {
 	case jsontext.KindNull:
-		_, _ = dec.ReadToken() // can't fail
+		// PeekKind checks only the first byte; the token may be invalid.
+		if _, err := dec.ReadToken(); err != nil {
+			return err
+		}
 		m.Clear()
 		return nil
 	case jsontext.KindBeginObject:
@@ -270,7 +273,10 @@ func UnmarshalSet[S, E any](dec *jsontext.Decoder, onNull func(), begin func() e
 	kind := dec.PeekKind()
 	switch kind {
 	case jsontext.KindNull:
-		_, _ = dec.ReadToken() // can't fail
+		// PeekKind checks only the first byte; the token may be invalid.
+		if _, err := dec.ReadToken(); err != nil {
+			return err
+		}
 		onNull()
 		return nil
 	case jsontext.KindBeginArray, jsontext.KindBeginObject:

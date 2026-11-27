@@ -205,6 +205,7 @@ func TestUnmarshalJSON(t *testing.T) {
 		// Errors.
 		{init: []int{7}, data: `"x"`, want: "{7}", wantErr: true},
 		{init: []int{7}, data: `5`, want: "{7}", wantErr: true},
+		{init: []int{7}, data: `nul`, want: "{7}", wantErr: true},
 		// v1 carries on after a type mismatch.
 		{init: []int{7}, data: `[1,"x",3,[4],5]`, want: "{1, 7}", wantV1: "{1, 3, 5, 7}", wantErr: true},
 		{data: `[1,2`, want: "{1, 2}", wantErr: true},
