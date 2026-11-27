@@ -311,98 +311,91 @@ func (m *Map[K, V]) DeleteFunc(del func(K, V) bool) bool {
 
 // deleteRange deletes m's entries between the bounds.
 func deleteRange[K, V any](m *Map[K, V], lo, hi bound[K]) {
-	// TODO: rewrite to avoid reinsertions.
-	switch {
-	case !lo.present && !hi.present:
-		// This range includes the whole map.
-		m.Clear()
-	case lo.present && hi.present:
+	if lo.present && hi.present {
 		if c := m.cmp(lo.key, hi.key); c > 0 || (c == 0 && (!lo.inclusive || !hi.inclusive)) {
 			return
 		}
-		// Both bounds are present.
-		// Delete all entries between them, inclusive; then reinsert
-		// any entries at the exclusive endpoints.
-		loVal, loInMap := m.Lookup(lo.key)
-		hiVal, hiInMap := m.Lookup(hi.key)
-		deleteBetweenInclusive(m, lo.key, hi.key)
-		if !lo.inclusive && loInMap {
-			m.Set(lo.key, loVal)
-		}
-		if !hi.inclusive && hiInMap {
-			m.Set(hi.key, hiVal)
-		}
-	case lo.present:
-		val, ok := m.Lookup(lo.key)
-		// Split m at lo.key. m itself retains only entries
-		// whose key is < lo.key.
-		_ = splitExclusive(m, lo.key)
-		if !lo.inclusive && ok {
-			// lo.key is in the map, and the deletion range excludes it,
-			// so re-insert it.
-			m.Set(lo.key, val)
-		}
-	case hi.present:
-		val, ok := m.Lookup(hi.key)
-		// Split m at hi.key. The return value consists of
-		// entries whose key is > hi.key.
-		after := splitExclusive(m, hi.key)
-		// Keep after, discard m.
-		m.root = after
-		if after != nil {
-			after.parent = nil
-		}
-		if !hi.inclusive && ok {
-			m.Set(hi.key, val)
-		}
-	default:
-		panic("unreachable")
 	}
+	// Split m into the entries before the range, those in it,
+	// and those after it, then join the first and last parts.
+	var before, after *node[K, V]
+	rest := m.root
+	if lo.present {
+		before, rest = m.split(rest, lo.key, !lo.inclusive)
+	}
+	if hi.present {
+		_, after = m.split(rest, hi.key, hi.inclusive)
+	}
+	m.root = join(before, after)
 }
 
-// deleteBetweenInclusive deletes items from m in [lo, hi].
-// Called deleteRange in rsc.io/omap.
-func deleteBetweenInclusive[K, V any](m *Map[K, V], lo, hi K) {
-	after := splitExclusive(m, hi)
-	_ = splitExclusive(m, lo)
-	if after != nil {
-		// Add after to m.
-		// Both lo and all of after's keys are greater than any key in m.
-		pos, parent := m.find(lo)
-		*pos = after
-		after.parent = parent
-		// Adjust sizes.
-		for p := parent; p != nil; p = p.parent {
-			p.sz = 1 + p.left.size() + p.right.size()
+// split splits the treap rooted at x into two treaps, left and right:
+// left holds the keys less than key, and right holds the keys greater than key.
+// The entry with key, if any, goes to left if keyLeft is true, else to right.
+// The roots of left and right have nil parents.
+func (m *Map[K, V]) split(x *node[K, V], key K, keyLeft bool) (left, right *node[K, V]) {
+	// Walk down from x, appending each node to the right spine of left
+	// or the left spine of right. Nodes are visited in heap order, so
+	// both treaps keep the heap order as well as the key order.
+	lpos, rpos := &left, &right
+	var lparent, rparent *node[K, V]
+	for x != nil {
+		if c := m.cmp(x.key, key); c < 0 || c == 0 && keyLeft {
+			*lpos = x
+			x.parent = lparent
+			lparent, lpos = x, &x.right
+			x = x.right
+		} else {
+			*rpos = x
+			x.parent = rparent
+			rparent, rpos = x, &x.left
+			x = x.left
 		}
-		// after is now in the right place by key, but perhaps not by priority.
-		m.rotateUp(after)
 	}
+	*lpos, *rpos = nil, nil
+	// Only the nodes on the two spines have changed subtrees.
+	fixSizes(lparent)
+	fixSizes(rparent)
+	return left, right
 }
 
-// splitExclusive splits m into two subtrees.
-// The returned node contains all keys > key.
-// m itself contains all keys < key.
-// key itself is not part of either tree.
-// Note that after's parent is not changed; it must be set by the caller.
-func splitExclusive[K, V any](m *Map[K, V], key K) (after *node[K, V]) {
-	pos, parent := m.find(key)
-	if *pos == nil {
-		*pos = &node[K, V]{parent: parent}
-		for p := parent; p != nil; p = p.parent {
-			p.sz++
+// join returns the root of a treap holding the nodes of the treaps
+// rooted at left and right. All keys in left must be less than all
+// keys in right. The returned root has a nil parent.
+func join[K, V any](left, right *node[K, V]) (root *node[K, V]) {
+	pos := &root
+	var parent *node[K, V]
+	for left != nil && right != nil {
+		if left.pri < right.pri {
+			*pos = left
+			left.parent = parent
+			parent, pos = left, &left.right
+			left = left.right
+		} else {
+			*pos = right
+			right.parent = parent
+			parent, pos = right, &right.left
+			right = right.left
 		}
 	}
-	x := *pos
-	x.pri = 0
-	x.sz = 0
-	m.rotateUp(x)
-
-	m.root = x.left
-	if x.left != nil {
-		x.left.parent = nil
+	rest := left
+	if rest == nil {
+		rest = right
 	}
-	return x.right
+	*pos = rest
+	if rest != nil {
+		rest.parent = parent
+	}
+	fixSizes(parent)
+	return root
+}
+
+// fixSizes recomputes the sizes of x and its ancestors
+// from the sizes of their children.
+func fixSizes[K, V any](x *node[K, V]) {
+	for ; x != nil; x = x.parent {
+		x.sz = 1 + x.left.size() + x.right.size()
+	}
 }
 
 // Min returns the minimum key in m along with its value.

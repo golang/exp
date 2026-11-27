@@ -21,7 +21,7 @@ func TestLookup(t *testing.T) {
 	for N := range 11 {
 		m := NewMap[int, int](cmp.Compare)
 		_, slice := permute(m, N)
-		checkSize(t, m)
+		checkTreap(t, m)
 		for k, want := range slice {
 			v, ok := m.Lookup(k)
 			if v != want || ok != (want > 0) {
@@ -180,7 +180,7 @@ func TestSet(t *testing.T) {
 	check := func(gotOld int, wasPresent bool) func(int, bool) {
 		return func(wantOld int, wantPresent bool) {
 			t.Helper()
-			checkSize(t, m)
+			checkTreap(t, m)
 			if gotOld != wantOld || wasPresent != wantPresent {
 				t.Errorf("got %d, %t, want %d, %t", gotOld, wasPresent, wantOld, wantPresent)
 			}
@@ -193,19 +193,42 @@ func TestSet(t *testing.T) {
 	check(m.Set(1, 8))(5, true)
 }
 
-func checkSize(t *testing.T, m *Map[int, int]) {
+// checkTreap checks m's key order, subtree sizes, parent pointers and heap order.
+func checkTreap(t *testing.T, m *Map[int, int]) {
 	t.Helper()
+	if m.root != nil && m.root.parent != nil {
+		t.Fatalf("root %d has a parent", m.root.key)
+	}
+	var prev *node[int, int] // previous node in key order
 	var check func(n *node[int, int])
 	check = func(n *node[int, int]) {
 		t.Helper()
 		if n == nil {
 			return
 		}
+		check(n.left)
+		if prev != nil && prev.key >= n.key {
+			t.Fatalf("key %d follows key %d", n.key, prev.key)
+		}
+		prev = n
+		check(n.right)
 		if g, w := n.size(), 1+n.left.size()+n.right.size(); g != w {
 			t.Fatalf("bad size: got %d, want %d", g, w)
 		}
-		check(n.left)
-		check(n.right)
+		if n.pri == 0 {
+			t.Fatalf("node %d in tree is marked deleted", n.key)
+		}
+		for _, c := range []*node[int, int]{n.left, n.right} {
+			if c == nil {
+				continue
+			}
+			if c.parent != n {
+				t.Fatalf("node %d: child %d has wrong parent", n.key, c.key)
+			}
+			if c.pri < n.pri {
+				t.Fatalf("node %d: child %d violates heap order", n.key, c.key)
+			}
+		}
 	}
 	check(m.root)
 }
@@ -338,7 +361,7 @@ func TestDeleteFuncModify(t *testing.T) {
 		if !maps.Equal(got, want) {
 			t.Errorf("got %v, want %v", got, want)
 		}
-		checkSize(t, m)
+		checkTreap(t, m)
 	})
 
 	t.Run("ClearResurrect", func(t *testing.T) {
@@ -359,7 +382,7 @@ func TestDeleteFuncModify(t *testing.T) {
 			if got := maps.Collect(m.All()); len(got) != 0 {
 				t.Fatalf("got %v, want empty map", got)
 			}
-			checkSize(t, m)
+			checkTreap(t, m)
 		}
 	})
 
@@ -381,7 +404,7 @@ func TestDeleteFuncModify(t *testing.T) {
 		if !maps.Equal(got, want) {
 			t.Errorf("got %v, want %v", got, want)
 		}
-		checkSize(t, m)
+		checkTreap(t, m)
 	})
 
 	t.Run("AboveClear", func(t *testing.T) {
@@ -404,7 +427,7 @@ func TestDeleteFuncModify(t *testing.T) {
 		if got := maps.Collect(m.All()); len(got) != 0 {
 			t.Errorf("got %v, want empty map", got)
 		}
-		checkSize(t, m)
+		checkTreap(t, m)
 	})
 
 	t.Run("InsertBefore", func(t *testing.T) {
@@ -435,7 +458,7 @@ func TestDeleteFuncModify(t *testing.T) {
 			if !maps.Equal(got, want) {
 				t.Fatalf("got %v, want %v", got, want)
 			}
-			checkSize(t, m)
+			checkTreap(t, m)
 		}
 	})
 
@@ -468,7 +491,7 @@ func TestDeleteFuncModify(t *testing.T) {
 			if !maps.Equal(got, want) {
 				t.Fatalf("got %v, want %v", got, want)
 			}
-			checkSize(t, m)
+			checkTreap(t, m)
 		}
 	})
 }
@@ -701,7 +724,31 @@ func TestDeleteRange(t *testing.T) {
 		if g, w := m.Len(), len(have); g != w {
 			t.Errorf("m.Len() = %d, want %d", g, w)
 		}
-		checkSize(t, m)
+		checkTreap(t, m)
+
+		// Check that the map is still usable: fill it, then clear the range again.
+		for k := range 2*N + 1 {
+			m.Set(k, k)
+			checkTreap(t, m)
+		}
+		for k := range 2*N + 1 {
+			if g := m.Index(k); g != k {
+				t.Errorf("N=%d, after Clear(%s) and refill, Index(%d) = %d", N, rdump(r), k, g)
+			}
+		}
+		r.Clear()
+		checkTreap(t, m)
+		have = slices.Collect(m.Keys())
+		want = nil
+		for k := range 2*N + 1 {
+			if !in(k, blo, bhi) {
+				want = append(want, k)
+			}
+		}
+		if !slices.Equal(have, want) {
+			t.Errorf("N=%d, after second Clear(%s), Keys() = %v, want %v",
+				N, rdump(r), have, want)
+		}
 	}
 
 	for N := range 11 {
@@ -709,6 +756,87 @@ func TestDeleteRange(t *testing.T) {
 			check(N, blo, bhi)
 			if blo.present && bhi.present && blo.key < bhi.key {
 				check(N, bhi, blo)
+			}
+		}
+	}
+}
+
+// TestDeleteRangeKeepsKeys checks that clearing the span above or below
+// a key does not remove that key, even when the map holds it in a form
+// that is only equivalent, and that the stored form is kept.
+func TestDeleteRangeKeepsKeys(t *testing.T) {
+	fold := func(a, b string) int { return strings.Compare(strings.ToLower(a), strings.ToLower(b)) }
+	for _, stored := range []string{"hello", "Hello", "HELLO"} {
+		for _, span := range []func(*Map[string, int]) MapSpan[string, int]{
+			func(m *Map[string, int]) MapSpan[string, int] { return m.Above("hello") },
+			func(m *Map[string, int]) MapSpan[string, int] { return m.Below("hello") },
+		} {
+			m := NewMap[string, int](fold)
+			for _, k := range []string{"Apple", stored, "Zed"} {
+				m.Set(k, 0)
+			}
+			s := span(m)
+			s.Clear()
+			if !m.Contains("hello") {
+				t.Errorf("map holding %q: after Clear(%s), Contains(%q) = false", stored, rdump(s), "hello")
+				continue
+			}
+			if m.Len() != 2 {
+				t.Errorf("map holding %q: after Clear(%s), Len() = %d, want 2", stored, rdump(s), m.Len())
+			} else if k, _ := m.Nth(m.Index("hello")); k != stored {
+				t.Errorf("map holding %q: after Clear(%s), stored key = %q, want %q", stored, rdump(s), k, stored)
+			}
+		}
+	}
+}
+
+// TestRandomOps applies long random sequences of Set, Delete and span
+// Clear operations to a Map, checking it against a Go map after each step.
+func TestRandomOps(t *testing.T) {
+	const (
+		maxKey = 64 // keys are in [0, maxKey)
+		steps  = 2000
+		seeds  = 10
+	)
+	for seed := range uint64(seeds) {
+		r := rand.New(rand.NewPCG(seed, 0))
+		// randBound returns a random bound, which may lie outside the keys.
+		randBound := func() bound[int] {
+			k := r.IntN(maxKey+4) - 2
+			switch r.IntN(3) {
+			case 0:
+				return including(k)
+			case 1:
+				return excluding(k)
+			default:
+				return inf()
+			}
+		}
+		m := NewMap[int, int](cmp.Compare)
+		want := make(map[int]int)
+		for step := range steps {
+			var op string
+			switch r.IntN(4) {
+			case 0, 1:
+				k, v := r.IntN(maxKey), r.IntN(1000)
+				op = fmt.Sprintf("Set(%d)", k)
+				m.Set(k, v)
+				want[k] = v
+			case 2:
+				k := r.IntN(maxKey)
+				op = fmt.Sprintf("Delete(%d)", k)
+				m.Delete(k)
+				delete(want, k)
+			case 3:
+				s := newMapSpan(m, randBound(), randBound())
+				op = rdump(s) + ".Clear()"
+				s.Clear()
+				maps.DeleteFunc(want, func(k, _ int) bool { return in(k, s.lo, s.hi) })
+			}
+			checkTreap(t, m)
+			if got := maps.Collect(m.All()); !maps.Equal(got, want) || m.Len() != len(want) {
+				t.Fatalf("seed %d, step %d: after %s: Len() = %d, map = %v, want %v",
+					seed, step, op, m.Len(), got, want)
 			}
 		}
 	}
@@ -730,7 +858,7 @@ func TestAllDeleteRange(t *testing.T) {
 				if !slices.Equal(have, want) {
 					t.Errorf("All() deleting range [%d, %d] at %d = %v, want %v", deleteLo, deleteHi, target, have, want)
 				}
-				checkSize(t, m)
+				checkTreap(t, m)
 			}
 		}
 	}
@@ -753,7 +881,7 @@ func TestBackwardDeleteRange(t *testing.T) {
 				if !slices.Equal(have, want) {
 					t.Errorf("Backward() deleting range [%d, %d] at %d = %v, want %v", deleteLo, deleteHi, target, have, want)
 				}
-				checkSize(t, m)
+				checkTreap(t, m)
 			}
 		}
 	}
@@ -1390,4 +1518,34 @@ func TestDeleteReinsert(t *testing.T) {
 			}
 		}
 	})
+}
+
+func BenchmarkMapSpanClear(b *testing.B) {
+	const n = 10000
+	const k, last = n, 2 * (n - 1)
+	// Each span holds the single key k or last.
+	for _, bc := range []struct {
+		name   string
+		lo, hi bound[int]
+		k      int
+	}{
+		{"FromTo", including(k), including(k), k},
+		{"AboveBelow", excluding(k - 2), excluding(k + 2), k},
+		{"AboveBelowAbsent", excluding(k - 1), excluding(k + 1), k},
+		{"From", including(last), inf(), last},
+		{"Above", excluding(last - 2), inf(), last},
+	} {
+		b.Run(bc.name, func(b *testing.B) {
+			// Use a new map for each case, holding the even keys in [0, 2n).
+			m := NewMap[int, int](cmp.Compare)
+			for i := range n {
+				m.Set(2*i, 2*i)
+			}
+			s := newMapSpan(m, bc.lo, bc.hi)
+			for b.Loop() {
+				s.Clear()
+				m.Set(bc.k, bc.k)
+			}
+		})
+	}
 }
