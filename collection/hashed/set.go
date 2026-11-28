@@ -11,10 +11,7 @@ import (
 	"hash/maphash"
 	"iter"
 	"reflect"
-	"slices"
-	"strings"
 
-	"golang.org/x/exp/collection/internal/fmtsort"
 	"golang.org/x/exp/collection/internal/iterfuncs"
 )
 
@@ -272,21 +269,12 @@ func (s *Set[E]) Intersects(other *Set[E]) bool {
 //
 // Elements are printed as if by [fmt.Sprint].
 func (s *Set[E]) String() string {
-	var buf strings.Builder
-	buf.WriteByte('{')
-	// Sort the entries by their shallow representation,
-	// using the same logic as fmt.Sprint(map).
-	sorted := slices.Collect(s.All())
-	slices.SortStableFunc(sorted, func(a, b E) int {
-		return fmtsort.Compare(reflect.ValueOf(a), reflect.ValueOf(b))
-	})
-
-	for i, e := range sorted {
-		if i > 0 {
-			buf.WriteString(", ")
-		}
-		fmt.Fprint(&buf, e)
+	elems := make([]printed, 0, s.Len())
+	for e := range s.All() {
+		elems = append(elems, printed{
+			key:  reflect.ValueOf(&e).Elem(), // see Map.String
+			text: fmt.Sprint(e),
+		})
 	}
-	buf.WriteByte('}')
-	return buf.String()
+	return formatSorted(elems)
 }

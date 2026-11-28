@@ -304,27 +304,49 @@ func (m *Map[K, V]) Clear() {
 //
 // Keys and values are printed as if by [fmt.Sprint].
 func (m *Map[K, V]) String() string {
-	var buf strings.Builder
-	buf.WriteByte('{')
-	// Sort the entries by their shallow representation,
-	// using the same logic as fmt.Sprint(map).
-	sorted := make([]*entry[K, V], 0, m.Len())
-	for _, bucket := range m.table {
-		for i, e := range bucket {
-			if e.used {
-				sorted = append(sorted, &bucket[i])
+	entries := make([]printed, 0, m.Len())
+	for k, v := range m.All() {
+		// Reflect through &k so that the Value has type K,
+		// even if K is an interface type and k is nil.
+		entries = append(entries, printed{
+			key:  reflect.ValueOf(&k).Elem(),
+			text: fmt.Sprintf("%v: %v", k, v),
+		})
+	}
+	return formatSorted(entries)
+}
+
+// printed is a formatted map entry or set element, and its sort key.
+type printed struct {
+	key  reflect.Value
+	text string
+}
+
+// formatSorted returns "{a, b, c}", listing the text of the entries.
+// If all keys are comparable, entries are in the order in which fmt
+// prints map keys, with ties broken by text. Otherwise they are in
+// order of their text.
+func formatSorted(entries []printed) string {
+	// fmtsort cannot compare some non-comparable keys. Decide once for
+	// all entries: deciding pair by pair would not give a consistent order.
+	useFmtsort := !slices.ContainsFunc(entries, func(e printed) bool {
+		return !e.key.Comparable()
+	})
+	slices.SortFunc(entries, func(x, y printed) int {
+		if useFmtsort {
+			if c := fmtsort.Compare(x.key, y.key); c != 0 {
+				return c
 			}
 		}
-	}
-	slices.SortStableFunc(sorted, func(a, b *entry[K, V]) int {
-		return fmtsort.Compare(reflect.ValueOf(a.key), reflect.ValueOf(b.key))
+		return strings.Compare(x.text, y.text)
 	})
-
-	for i, e := range sorted {
+	var buf strings.Builder
+	buf.WriteByte('{')
+	for i, e := range entries {
 		if i > 0 {
 			buf.WriteString(", ")
 		}
-		fmt.Fprintf(&buf, "%v: %v", e.key, e.value)
+		buf.WriteString(e.text)
 	}
 	buf.WriteByte('}')
 	return buf.String()
