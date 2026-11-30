@@ -1,0 +1,21 @@
+-- go.mod --
+module example.com/constraints
+
+go 1.18
+-- a/a.go --
+package a
+
+type Number interface {
+	~float32 | ~float64
+}
+
+type Signed interface {
+	~int16 | ~int32
+}
+
+func Sum[T ~int | ~float64](xs ...T) (s T) {
+	for _, x := range xs {
+		s += x
+	}
+	return s
+}

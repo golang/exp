@@ -8,7 +8,7 @@ import (
 	"slices"
 )
 
-func (d *differ) checkCompatible(otn *types.TypeName, old, new types.Type, env *typeParamEnv) {
+func (d *differ) checkCompatible(otn *types.TypeName, old, new types.Type, newComparable bool, env *typeParamEnv) {
 	switch old := old.(type) {
 	case *types.Interface:
 		if new, ok := new.(*types.Interface); ok {
@@ -18,7 +18,7 @@ func (d *differ) checkCompatible(otn *types.TypeName, old, new types.Type, env *
 
 	case *types.Struct:
 		if new, ok := new.(*types.Struct); ok {
-			d.checkCompatibleStruct(objectWithSide{otn, false}, old, new, env)
+			d.checkCompatibleStruct(objectWithSide{otn, false}, old, new, newComparable, env)
 			return
 		}
 
@@ -123,6 +123,7 @@ func (d *differ) checkCompatibleInterface(otn *types.TypeName, old, new *types.I
 			d.incompatible(objectWithSide{otn, false}, u.Name(), "added unexported method")
 		}
 	}
+	d.checkCompatibleTypeSet(otn, old, new, env)
 }
 
 // Return an unexported method from the method set of t, or nil if there are none.
@@ -146,17 +147,19 @@ func unexportedMethod(t *types.Interface) *types.Func {
 //
 //  3. If the old struct is comparable, so must the new one be. This ensures that equality
 //     expressions and uses of struct values as map keys continue to compile.
+//     newComparable reports whether the new one is, judging any type parameters by their
+//     old constraints.
 //
 // An unexported embedded struct can't appear in a struct literal outside the
 // package, so it doesn't have to be present, or have the same name, in the new
 // struct.
 //
 // Field tags are ignored: they have no compile-time implications.
-func (d *differ) checkCompatibleStruct(obj objectWithSide, old, new *types.Struct, env *typeParamEnv) {
+func (d *differ) checkCompatibleStruct(obj objectWithSide, old, new *types.Struct, newComparable bool, env *typeParamEnv) {
 	d.checkCompatibleObjectSets(obj, exportedFields(old), exportedFields(new), env)
 	d.checkCompatibleObjectSets(obj, exportedSelectableFields(old), exportedSelectableFields(new), env)
 	// Removing comparability from a struct is an incompatible change.
-	if types.Comparable(old) && !types.Comparable(new) {
+	if types.Comparable(old) && !newComparable {
 		d.incompatible(obj, "", "old is comparable, new is not")
 	}
 }
@@ -264,7 +267,7 @@ func (d *differ) checkCompatibleObjectSets(obj objectWithSide, old, new map[stri
 
 func (d *differ) checkCompatibleDefined(otn *types.TypeName, old *types.Named, new types.Type, env *typeParamEnv) {
 	// We've already checked that old and new correspond.
-	d.checkCompatible(otn, old.Underlying(), new.Underlying(), env)
+	d.checkCompatible(otn, old.Underlying(), new.Underlying(), comparableUnderOld(old, new), env)
 	// If there are different kinds of types (e.g. struct and interface), don't bother checking
 	// the method sets.
 	if reflect.TypeOf(old.Underlying()) != reflect.TypeOf(new.Underlying()) {

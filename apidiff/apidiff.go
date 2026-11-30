@@ -37,8 +37,16 @@ func Changes(old, new *types.Package) Report {
 // The old and new root must be tracked independently, since each side of the diff
 // operation may be a different path.
 func changesInternal(old, new *types.Package, oldRootPackagePath, newRootPackagePath string) Report {
-	d := newDiffer(old, new)
-	d.checkPackage(oldRootPackagePath)
+	// Constraints can be compared before the correspondences of the
+	// unexported types in their terms are known. If so, compare again,
+	// knowing them (see differ.hints).
+	var d *differ
+	for hints := map[*types.Named]types.Type{}; hints != nil; hints = d.nextHints() {
+		d = newDiffer(old, new, hints)
+		d.checkCorrespondences()
+	}
+	d.checkAdded()
+	d.checkSatisfaction(oldRootPackagePath)
 	r := Report{}
 	for _, m := range d.incompatibles.collect(oldRootPackagePath, newRootPackagePath) {
 		r.Changes = append(r.Changes, Change{Message: m, Compatible: false})
@@ -115,15 +123,31 @@ type differ struct {
 	// The values can be either named types or basic types.
 	correspondMap typeutil.Map
 
+	// The new types that unexported old types in the terms of constraints
+	// correspond to, as far as earlier runs of checkCorrespondences found,
+	// for matching those terms (see typeKey). Unexported types can
+	// correspond to types with other names, so this cannot be known before
+	// the rest of the API is compared.
+	hints map[*types.Named]types.Type
+	// The unexported old types that typeKey saw in terms and that are not in
+	// hints. The value reports whether typeKey saw one before its
+	// correspondence was known.
+	oldTermTypes map[*types.Named]bool
+	// The unexported new types that typeKey saw in terms.
+	newTermTypes map[*types.Named]bool
+
 	// Messages.
 	incompatibles messageSet
 	compatibles   messageSet
 }
 
-func newDiffer(old, new *types.Package) *differ {
+func newDiffer(old, new *types.Package, hints map[*types.Named]types.Type) *differ {
 	return &differ{
 		old:           old,
 		new:           new,
+		hints:         hints,
+		oldTermTypes:  map[*types.Named]bool{},
+		newTermTypes:  map[*types.Named]bool{},
 		incompatibles: messageSet{},
 		compatibles:   messageSet{},
 	}
@@ -141,7 +165,9 @@ func addMessage(ms messageSet, obj objectWithSide, part, format string, args []a
 	ms.add(obj, part, fmt.Sprintf(format, args...))
 }
 
-func (d *differ) checkPackage(oldRootPackagePath string) {
+// checkCorrespondences compares the old and new objects of the same name,
+// which establishes correspondences between their types.
+func (d *differ) checkCorrespondences() {
 	// Determine what has changed between old and new.
 
 	isDefinedType := func(obj types.Object) bool {
@@ -180,14 +206,24 @@ func (d *differ) checkPackage(oldRootPackagePath string) {
 		d.checkObjects(oldobj, newobj)
 	}
 
-	// Now look at what has been added in the new package.
+	// Pass 3: Check the unexported types in hints that the rest of the API
+	// does not make correspond.
+	d.checkHinted()
+}
+
+// checkAdded reports the objects that were added in the new package.
+func (d *differ) checkAdded() {
 	for _, name := range d.new.Scope().Names() {
 		newobj := d.new.Scope().Lookup(name)
 		if newobj.Exported() && d.old.Scope().Lookup(name) == nil {
 			d.compatible(objectWithSide{newobj, true}, "", "added")
 		}
 	}
+}
 
+// checkSatisfaction checks that every old type that implements an old
+// interface still implements the corresponding new interface.
+func (d *differ) checkSatisfaction(oldRootPackagePath string) {
 	type correspondPair struct {
 		old *types.Named
 		new types.Type
@@ -300,19 +336,61 @@ func objectKindString(obj types.Object) string {
 }
 
 func (d *differ) checkCorrespondence(obj objectWithSide, part string, old, new types.Type, env *typeParamEnv) {
-	if !d.corr(old, new, nil, env) {
+	switch d.compare(old, new, env) {
+	case loosened:
+		d.typeLoosened(obj, part, old, new)
+	case breaksInference:
+		// The signatures look the same: a named constraint changed.
+		d.incompatible(obj, part, "changed constraint breaks type inference")
+	case changed:
 		d.typeChanged(obj, part, old, new)
 	}
 }
 
+// compare is like corr, but for generic functions, methods and aliases it
+// reports how the constraints of their type parameters changed, if nothing
+// else did. Their types only appear at the top level of a declaration.
+// (establishCorrespondence does the same for generic types.)
+func (d *differ) compare(old, new types.Type, env *typeParamEnv) change {
+	switch old := old.(type) {
+	case *types.Signature:
+		if new, ok := new.(*types.Signature); ok {
+			return d.compareSignatures(old, new, nil, env)
+		}
+	case *types.Alias:
+		if new, ok := new.(*types.Alias); ok && isUninstantiatedGenericAlias(old) && isUninstantiatedGenericAlias(new) {
+			return d.compareGenericAliases(old, new, nil, env)
+		}
+	}
+	if d.corr(old, new, nil, env) {
+		return unchanged
+	}
+	return changed
+}
+
 func (d *differ) typeChanged(obj objectWithSide, part string, old, new types.Type) {
-	old = types.Unalias(old)
-	new = types.Unalias(new)
-	old = removeNamesFromSignature(old)
-	new = removeNamesFromSignature(new)
-	olds := types.TypeString(old, types.RelativeTo(d.old))
-	news := types.TypeString(new, types.RelativeTo(d.new))
+	olds, news := d.typeString(old, d.old), d.typeString(new, d.new)
+	if olds == news && isUninstantiatedGenericAlias(old) {
+		// Only the type parameters changed, so show them.
+		olds = types.TypeString(old, types.RelativeTo(d.old))
+		news = types.TypeString(new, types.RelativeTo(d.new))
+	}
 	d.incompatible(obj, part, "changed from %s to %s", olds, news)
+}
+
+// typeLoosened reports a compatible change from old to new that loosens constraints.
+func (d *differ) typeLoosened(obj objectWithSide, part string, old, new types.Type) {
+	olds, news := d.typeString(old, d.old), d.typeString(new, d.new)
+	if isUninstantiatedGenericAlias(old) {
+		// Only the type parameters changed, so show them.
+		olds = types.TypeString(old, types.RelativeTo(d.old))
+		news = types.TypeString(new, types.RelativeTo(d.new))
+	}
+	d.compatible(obj, part, "changed from %s to %s", olds, news)
+}
+
+func (d *differ) typeString(t types.Type, pkg *types.Package) string {
+	return types.TypeString(removeNamesFromSignature(types.Unalias(t)), types.RelativeTo(pkg))
 }
 
 // removeNamesFromSignature returns a copy of t with parameter and result

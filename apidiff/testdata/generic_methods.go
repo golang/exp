@@ -10,6 +10,8 @@ func (S) M1[T any](x T) T { return x }
 func (S) M2[T any](x T)   {}
 func (S) M4[T any](x T)   {}
 
+func (S) M5[T comparable](x T) {}
+
 // new
 // OK: type param rename
 func (S) M1[U any](x U) U { return x }
@@ -21,6 +23,9 @@ func (S) M2[T comparable](x T) {}
 func (S) M3[T any](x T) {}
 
 // i S.M4: removed
+
+// c S.M5: changed from func[T comparable](T) to func[T any](T)
+func (S) M5[T any](x T) {}
 
 // Generic methods on generic types:
 
@@ -37,6 +42,8 @@ func (GR[R]) M2[T any](x R, y T)         {}
 func (GR[R]) M3[T any, U C[R]](x T, y U) {}
 func (GR[R]) M4[T any](x R, y T)         {}
 
+func (GR[R]) M5[B ~[]R](b B) {}
+
 // new
 // OK: receiver and method type param rename
 func (GR[R2]) M1[T2 any](x R2, y T2) (R2, T2) { return x, y }
@@ -49,6 +56,10 @@ func (GR[R]) M3[T any, U C[T]](x T, y U) {}
 
 // i GR[R].M4: changed from func[T any](R, T) to func[T comparable](R, T)
 func (GR[R]) M4[T comparable](x R, y T) {}
+
+// The receiver fixes R, so B's constraint does not drive inference.
+// c GR[R].M5: changed from func[B ~[]R](B) to func[B any](B)
+func (GR[R]) M5[B any](b B) {}
 
 // old
 type embedG struct{}

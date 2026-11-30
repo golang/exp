@@ -67,14 +67,7 @@ func (d *differ) corr(old, new types.Type, p *ifacePair, env *typeParamEnv) bool
 
 	case *types.Signature:
 		if new, ok := new.(*types.Signature); ok {
-			env, ok = env.extend(old.TypeParams(), new.TypeParams())
-			if !ok {
-				return false
-			}
-			tp := d.typeParamListsCorrespond(old.TypeParams(), new.TypeParams(), env)
-			pe := d.corr(old.Params(), new.Params(), p, env)
-			re := d.corr(old.Results(), new.Results(), p, env)
-			return old.Variadic() == new.Variadic() && tp && pe && re
+			return d.compareSignatures(old, new, p, env) == unchanged
 		}
 
 	case *types.Tuple:
@@ -126,18 +119,13 @@ func (d *differ) corr(old, new types.Type, p *ifacePair, env *typeParamEnv) bool
 					return false
 				}
 			}
-			return old.NumMethods() == new.NumMethods()
+			return old.NumMethods() == new.NumMethods() &&
+				compareTypeSets(d.typeSetOf(old, env), d.typeSetOf(new, env)) == unchanged
 		}
 
 	case *types.Alias:
 		if new, ok := new.(*types.Alias); ok {
-			env, ok = env.extend(old.TypeParams(), new.TypeParams())
-			if !ok {
-				return false
-			}
-			tp := d.typeParamListsCorrespond(old.TypeParams(), new.TypeParams(), env)
-			rhs := d.corr(types.Unalias(old), types.Unalias(new), p, env)
-			return tp && rhs
+			return d.compareGenericAliases(old, new, p, env) == unchanged
 		}
 
 	case *types.Named:
@@ -152,6 +140,37 @@ func (d *differ) corr(old, new types.Type, p *ifacePair, env *typeParamEnv) bool
 		panic(fmt.Sprintf("unknown type kind %T", old))
 	}
 	return false
+}
+
+// compareSignatures compares two signatures for corr. If they are the same
+// apart from the constraints of their type parameters, it returns how those
+// changed (see compareTypeParamLists). Otherwise it returns changed.
+func (d *differ) compareSignatures(old, new *types.Signature, p *ifacePair, env *typeParamEnv) change {
+	env, ok := env.extend(old.TypeParams(), new.TypeParams())
+	if !ok {
+		return changed
+	}
+	tp := d.compareTypeParamLists(old.TypeParams(), new.TypeParams(), env, typeArgsInferable)
+	pe := d.corr(old.Params(), new.Params(), p, env)
+	re := d.corr(old.Results(), new.Results(), p, env)
+	if old.Variadic() != new.Variadic() || !pe || !re {
+		return changed
+	}
+	return tp
+}
+
+// compareGenericAliases is like compareSignatures, for two uninstantiated
+// generic aliases.
+func (d *differ) compareGenericAliases(old, new *types.Alias, p *ifacePair, env *typeParamEnv) change {
+	env, ok := env.extend(old.TypeParams(), new.TypeParams())
+	if !ok {
+		return changed
+	}
+	tp := d.compareTypeParamLists(old.TypeParams(), new.TypeParams(), env, typeArgsNotInferable)
+	if !d.corr(types.Unalias(old), types.Unalias(new), p, env) {
+		return changed
+	}
+	return tp
 }
 
 // Compare old and new field names. We are determining correspondence across packages,
@@ -222,6 +241,7 @@ func (d *differ) establishCorrespondence(old *types.Named, new types.Type, env *
 	// of the same path, doesn't correspond to something other than the new type.
 	// That is a bit hard, because there is no easy way to find a new package
 	// matching an old one.
+	var tp change
 	switch new := new.(type) {
 	case *types.Named:
 		newn := new
@@ -265,7 +285,12 @@ func (d *differ) establishCorrespondence(old *types.Named, new types.Type, env *
 		d.correspondMap.Set(old, new)
 		var ok bool
 		env, ok = env.extend(old.TypeParams(), newn.TypeParams())
-		if !ok || !d.typeParamListsCorrespond(old.TypeParams(), newn.TypeParams(), env) {
+		if !ok {
+			d.correspondMap.Delete(old)
+			return false
+		}
+		tp = d.compareTypeParamLists(old.TypeParams(), newn.TypeParams(), env, typeArgsNotInferable)
+		if tp == changed {
 			d.correspondMap.Delete(old)
 			return false
 		}
@@ -280,6 +305,9 @@ func (d *differ) establishCorrespondence(old *types.Named, new types.Type, env *
 	}
 	// If there is no correspondence, create one.
 	d.correspondMap.Set(old, new)
+	if tp == loosened {
+		d.typeLoosened(objectWithSide{oldname, false}, ", type parameters", old, new)
+	}
 	// Check that the corresponding types are compatible.
 	d.checkCompatibleDefined(oldname, old, new, env)
 	return true
@@ -297,19 +325,35 @@ func (d *differ) typeListsCorrespond(tl1, tl2 *types.TypeList, env *typeParamEnv
 	return true
 }
 
-// Two list of type parameters correspond if they are the same length, and
-// the constraints of corresponding type parameters correspond.
-func (d *differ) typeParamListsCorrespond(tps1, tps2 *types.TypeParamList, env *typeParamEnv) bool {
+// Two lists of type parameters correspond if they are the same length, and
+// the constraints of corresponding type parameters correspond. The result is
+// loosened if they correspond except that some new constraints are looser.
+// If inferable is set, the type arguments of tps1 may be inferred, so a
+// looser constraint must not break that (see compareConstraints).
+func (d *differ) compareTypeParamLists(tps1, tps2 *types.TypeParamList, env *typeParamEnv, inferable bool) change {
 	if tps1.Len() != tps2.Len() {
-		return false
+		return changed
 	}
-	for i := 0; i < tps1.Len(); i++ {
-		if !d.corr(tps1.At(i).Constraint(), tps2.At(i).Constraint(), nil, env) {
-			return false
+	var inferred *types.TypeParamList
+	if inferable {
+		inferred = tps1
+	}
+	c := unchanged
+	for i := range tps1.Len() {
+		c = max(c, d.compareConstraints(tps1.At(i), tps2.At(i), env, inferred))
+		if c == changed {
+			break
 		}
 	}
-	return true
+	return c
 }
+
+// Values for the inferable argument of compareTypeParamLists. Only the type
+// arguments of functions and methods can be inferred.
+const (
+	typeArgsInferable    = true
+	typeArgsNotInferable = false
+)
 
 func (d *differ) sortedMethods(iface *types.Interface) []*types.Func {
 	ms := make([]*types.Func, iface.NumMethods())

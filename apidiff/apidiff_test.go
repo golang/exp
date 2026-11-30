@@ -10,10 +10,13 @@ import (
 	"go/token"
 	"go/types"
 	"go/version"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -374,6 +377,274 @@ func TestExportedFields(t *testing.T) {
 			t.Errorf("%s: got %v, want %v", w.name, got.Type(), w.typ)
 		}
 	}
+}
+
+// TestRecursiveAnonymousInterface checks interfaces that contain themselves
+// through an anonymous interface, in constraints and in a generic type.
+// go/types accepts such interfaces but the compiler does not
+// (go.dev/issue/56103), so the packages cannot be loaded like those in
+// testdata.
+func TestRecursiveAnonymousInterface(t *testing.T) {
+	check := func(src string) *types.Package {
+		t.Helper()
+		src = `package p
+
+type R interface {
+	Self() interface{ R }
+	Extra()
+}
+
+type R2 interface{ Extra() }
+
+type A[T any] interface{ M() interface{ A[T] } }
+` + src
+		fset := token.NewFileSet()
+		f, err := parser.ParseFile(fset, "p.go", src, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pkg, err := new(types.Config).Check("p", fset, []*ast.File{f}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pkg
+	}
+	oldpkg := check(`
+func F[T R, E any](x T)           {}
+func K[T ~[]interface{ R }](x T) {}
+`)
+	newpkg := check(`
+func F[T R2, E any](x T)          {}
+func K[T ~[]interface{ R }](x T) {}
+`)
+	report := Changes(oldpkg, newpkg)
+	if got := report.messages(false); len(got) > 0 {
+		t.Errorf("got incompatible changes %q, want none", got)
+	}
+	want := []string{"F: changed from func[T R, E any](T) to func[T R2, E any](T)"}
+	if diff := cmp.Diff(want, report.messages(true)); diff != "" {
+		t.Errorf("compatibles: mismatch (-want, +got)\n%s", diff)
+	}
+}
+
+// TestTermTypeOrder checks that the reports on constraints with unexported
+// types in their terms do not depend on the names or the order of the
+// declarations. Most cases are also in testdata. Each case is compared with
+// its declarations renamed so that they sort in other orders, and reordered.
+func TestTermTypeOrder(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		old, new []string // declarations, one per line
+	}{
+		{
+			"G",
+			[]string{"type ta int", "func Z(x ta) {}", "func G[T ta | string](x T) {}"},
+			[]string{"type ta int", "type tc int", "func Z(x tc) {}", "func G[T ta | string](x T) {}"},
+		},
+		{
+			"A1",
+			[]string{"type ua int", "func Z1(x ua) {}", "func A1[T ua | string](x T) {}"},
+			[]string{"type uc int", "func Z1(x uc) {}", "func A1[T uc | string](x T) {}"},
+		},
+		{
+			"FS",
+			[]string{"type a int", "func FS[T ~struct{ a }](x T) {}", "func Use(x a) {}"},
+			[]string{"type b int", "type a = b", "func FS[T ~struct{ a }](x T) {}", "func Use(x b) {}"},
+		},
+		{
+			"GW",
+			[]string{
+				"type tw int", "type w struct{ X int }",
+				"type GW[T tw | string] struct{ F w }", "func KW[T w | int](x T) {}", "func ZW(x tw) {}",
+			},
+			[]string{
+				"type tw int", "type tx int", "type w2 struct{ X string }",
+				"type GW[T tw | string] struct{ F w2 }", "func KW[T w2 | int](x T) {}", "func ZW(x tx) {}",
+			},
+		},
+		{
+			"GW types",
+			[]string{
+				"type tw int", "type w struct{ X int }",
+				"type GW[T tw | string] struct{ F w }", "type KW[T w | int] struct{}", "type ZW struct{ F tw }",
+			},
+			[]string{
+				"type tw int", "type tx int", "type w2 struct{ X string }",
+				"type GW[T tw | string] struct{ F w2 }", "type KW[T w2 | int] struct{}", "type ZW struct{ F tx }",
+			},
+		},
+		{
+			"AA",
+			[]string{
+				"type u1 int", "type u2 struct{ X int }",
+				"type AA[T u2 | string] struct{}", "type BB[T u1 | string] struct{ F u2 }", "type Z struct{ F u1 }",
+			},
+			[]string{
+				"type v1 int", "type u2 struct{ X string }", "type v2 struct{ X int }",
+				"type AA[T u2 | string] struct{}", "type BB[T v1 | string] struct{ F v2 }", "type Z struct{ F v1 }",
+			},
+		},
+		{
+			"AA renamed",
+			[]string{
+				"type u1 int", "type u2 struct{ X int }",
+				"type AA[T u2 | string] struct{}", "type BB[T u1 | string] struct{ F u2 }", "type Z struct{ F u1 }",
+			},
+			[]string{
+				"type v1 int", "type v2 struct{ X int }",
+				"type AA[T v2 | string] struct{}", "type BB[T v1 | string] struct{ F v2 }", "type Z struct{ F v1 }",
+			},
+		},
+		{
+			"AU",
+			[]string{"type u struct{ X int }", "type AU interface{ u }", "func FU[T u | int](x T) {}"},
+			[]string{"type u struct{ X string }", "type AU interface{ u }", "func FU[T u | int](x T) {}"},
+		},
+		{
+			"GM",
+			[]string{
+				"type q int", "type m struct{ X int }",
+				"type AM[T m | int] struct{}", "type GM[T q | string] struct{ F m }",
+			},
+			[]string{
+				"type q int", "type m2 struct{ X int }",
+				"type AM[T m2 | int] struct{}", "type GM[T q | string] struct{ F m2 }",
+			},
+		},
+		{
+			"rr",
+			[]string{
+				"type rr[T interface{ ~[]rr[T] | ~int }] struct{ v T }",
+				"func FRR[T interface{ ~[]rr[T] | ~int }](x rr[T]) {}",
+			},
+			[]string{
+				"type rr[T interface{ ~[]rr[T] }] struct{ v T }",
+				"func FRR[T interface{ ~[]rr[T] }](x rr[T]) {}",
+			},
+		},
+		// In the following cases, nothing makes the unexported types
+		// correspond, so they are paired by name. Checking one pair must not
+		// make the old type of another pair correspond to a different type.
+		{
+			"pair forces pair",
+			[]string{"type a struct{ F b }", "type b int", "type I interface{ a | b }"},
+			[]string{"type a struct{ F c }", "type b int", "type c struct{ X string }", "type I interface{ a | b }"},
+		},
+		{
+			"chain",
+			[]string{
+				"type u0 struct{ X string }", "type u2 struct{ F u0 }", "type u3 struct{ F u2 }",
+				"type E0 interface{ u3 | string }", "type E6[T u0 | string] struct{}",
+			},
+			[]string{
+				"type u2 struct{ X string }", "type u1 struct{ F u2 }", "type u3 struct{ F u1 }",
+				"type E0 interface{ u3 | string }", "type E6[T u2 | string] struct{}",
+			},
+		},
+		{
+			"swap",
+			[]string{
+				"type u0 struct{ X int }", "type u1 struct{ X string }", "type u2 struct{ F u0 }",
+				"type E2 interface{ u0 | string }", "type E3[T ~[]u1 | ~map[string]u2] struct{}",
+			},
+			[]string{
+				"type u1 struct{ X int }", "type u0 struct{ X string }", "type u2 struct{ F u1 }",
+				"type E2 interface{ u1 | string }", "type E3[T ~[]u0 | ~map[string]u2] struct{}",
+			},
+		},
+		{
+			// g and its new counterpart do not correspond, because the
+			// constraint changed, but the terms were matched as if they did.
+			"pair fails",
+			[]string{"type g[T int | string] struct{}", "type p struct{ F g[int] }", "type C interface{ p | g[int] }"},
+			[]string{"type g[T int] struct{}", "type p struct{ F g[int] }", "type C interface{ p | g[int] }"},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			declRE := regexp.MustCompile(`^(?:type|func) (\w+)`)
+			var names []string
+			for _, decl := range slices.Concat(test.old, test.new) {
+				if name := declRE.FindStringSubmatch(decl)[1]; !slices.Contains(names, name) {
+					names = append(names, name)
+				}
+			}
+			slices.Sort(names)
+			want := termTypeOrderReport(t, test.old, test.new)
+			// Each renaming gives the names ranks, and so a sort order.
+			for i := range 2 * len(names) {
+				rank := map[string]int{}
+				for j, name := range names {
+					r := (j + i/2) % len(names) // rotate
+					if i%2 == 1 {
+						r = len(names) - 1 - r // and reverse
+					}
+					rank[name] = r
+				}
+				old, new := slices.Clone(test.old), slices.Clone(test.new)
+				if i%2 == 1 {
+					slices.Reverse(old)
+					slices.Reverse(new)
+				}
+				renamed := map[string]string{} // new name to old name
+				nameRE := regexp.MustCompile(`\b(` + strings.Join(names, "|") + `)\b`)
+				rename := func(name string) string {
+					prefix := "x"
+					if token.IsExported(name) {
+						prefix = "X"
+					}
+					n := fmt.Sprintf("%s%c%s", prefix, 'a'+rank[name], name)
+					renamed[n] = name
+					return n
+				}
+				for j := range old {
+					old[j] = nameRE.ReplaceAllStringFunc(old[j], rename)
+				}
+				for j := range new {
+					new[j] = nameRE.ReplaceAllStringFunc(new[j], rename)
+				}
+				got := termTypeOrderReport(t, old, new)
+				unnameRE := regexp.MustCompile(`\b(` + strings.Join(slices.Collect(maps.Keys(renamed)), "|") + `)\b`)
+				for j := range got {
+					got[j] = unnameRE.ReplaceAllStringFunc(got[j], func(n string) string { return renamed[n] })
+				}
+				slices.Sort(got)
+				if diff := cmp.Diff(want, got); diff != "" {
+					t.Errorf("renamed and reordered as\nold:\n%s\nnew:\n%s\nmismatch (-want, +got):\n%s",
+						strings.Join(old, "\n"), strings.Join(new, "\n"), diff)
+				}
+			}
+		})
+	}
+}
+
+// termTypeOrderReport returns the sorted messages of the report on the old
+// and new declarations, prefixed with "i " or "c ".
+func termTypeOrderReport(t *testing.T, oldDecls, newDecls []string) []string {
+	t.Helper()
+	check := func(decls []string) *types.Package {
+		t.Helper()
+		src := "package p\n\n" + strings.Join(decls, "\n") + "\n"
+		fset := token.NewFileSet()
+		f, err := parser.ParseFile(fset, "p.go", src, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pkg, err := new(types.Config).Check("p", fset, []*ast.File{f}, nil)
+		if err != nil {
+			t.Fatalf("%v in\n%s", err, src)
+		}
+		return pkg
+	}
+	var msgs []string
+	for _, c := range Changes(check(oldDecls), check(newDecls)).Changes {
+		prefix := "i "
+		if c.Compatible {
+			prefix = "c "
+		}
+		msgs = append(msgs, prefix+c.Message)
+	}
+	slices.Sort(msgs)
+	return msgs
 }
 
 // needsGoPackages skips t if the go/packages driver (or 'go' tool) implied by

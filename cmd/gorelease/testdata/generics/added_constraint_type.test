@@ -1,0 +1,32 @@
+mod=example.com/constraints
+base=v1.0.0
+success=false
+-- want --
+# example.com/constraints/a
+## incompatible changes
+Number, type set: changed from interface{~float32 | ~float64} to interface{~float32 | ~float64 | ~int}
+
+# summary
+Cannot suggest a release version.
+Incompatible changes were detected.
+-- go.mod --
+module example.com/constraints
+
+go 1.18
+-- a/a.go --
+package a
+
+type Number interface {
+	~float32 | ~float64 | ~int
+}
+
+type Signed interface {
+	~int16 | ~int32
+}
+
+func Sum[T ~int | ~float64](xs ...T) (s T) {
+	for _, x := range xs {
+		s += x
+	}
+	return s
+}

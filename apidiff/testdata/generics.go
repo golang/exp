@@ -129,8 +129,15 @@ type SelfRef[T SelfRef[T]] interface{ Foo() T }
 type SelfRef2[T SelfRef2[T]] interface{ Foo() T }
 
 // new
-// i SelfRef2: changed from SelfRef2[T SelfRef2[T]] to SelfRef2[T any]
+// c SelfRef2, type parameters: changed from SelfRef2[T SelfRef2[T]] to SelfRef2[T any]
 type SelfRef2[T any] interface{ Foo() T }
+
+// old
+type SelfRef4[T any] interface{ Foo() T }
+
+// new
+// i SelfRef4: changed from SelfRef4[T any] to SelfRef4[T SelfRef4[T]]
+type SelfRef4[T SelfRef4[T]] interface{ Foo() T }
 
 // old
 type SelfRef3[T SelfRef3[T]] interface{ Foo() T }

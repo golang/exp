@@ -1,0 +1,31 @@
+mod=example.com/constraints
+base=v1.0.0
+-- want --
+# example.com/constraints/a
+## compatible changes
+Signed, type set: changed from interface{~int16 | ~int32} to interface{~int16 | ~int32 | ~int64}
+Sum: changed from func[T ~int | ~float64](...T) T to func[T ~int | ~int64 | ~float64](...T) T
+
+# summary
+Suggested version: v1.1.0
+-- go.mod --
+module example.com/constraints
+
+go 1.18
+-- a/a.go --
+package a
+
+type Number interface {
+	~float32 | ~float64
+}
+
+type Signed interface {
+	~int16 | ~int32 | ~int64
+}
+
+func Sum[T ~int | ~int64 | ~float64](xs ...T) (s T) {
+	for _, x := range xs {
+		s += x
+	}
+	return s
+}

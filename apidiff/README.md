@@ -35,7 +35,7 @@ incompatibilities, and users will stop trusting it; one that is too strict may
 generate so much noise that users will ignore it.
 
 To a first approximation, this tool reports a change as incompatible if it could
-cause client code to stop compiling. But `apidiff` ignores five ways in which
+cause client code to stop compiling. But `apidiff` ignores six ways in which
 code may fail to compile after a change. Three of them are mentioned in the
 [Go 1 Compatibility Guarantee](https://golang.org/doc/go1compat).
 
@@ -148,6 +148,28 @@ case T2:
 This sort of incompatibility is sufficiently esoteric to ignore; the tool allows
 merging types.
 
+### Forwarding a Type Parameter
+
+Adding a type to an exported constraint can break client code that passes a
+type parameter with that constraint to generic code whose constraint lists the
+old types:
+
+```
+// old
+type Signed interface { ~int8 | ~int16 | ~int32 }
+
+// new
+type Signed interface { ~int8 | ~int16 | ~int32 | ~int64 }
+
+// client
+type signed interface { ~int8 | ~int16 | ~int32 }
+func abs[T signed](x T) T { ... }
+func Abs[T pkg.Signed](x T) T { return abs(x) } // fails in new because T does not satisfy signed
+```
+As with "Using an Identical Type Externally," the client could have used
+`pkg.Signed` but chose not to. The tool allows adding such types; see
+"Constraints," below.
+
 ## First Attempt at a Definition
 
 Our first attempt at defining compatibility captures the idea that all the
@@ -217,7 +239,8 @@ this case. However, a single old type can correspond to only one new type.
 So far, we've explained what correspondence means for defined types. To extend
 the definition to all types, we parallel the language's definition of type
 identity. So, for instance, an old and a new slice type correspond if their
-element types correspond.
+element types correspond, and two interface types correspond if their methods
+correspond and they have the same type set.
 
 ## Definition of Compatibility
 
@@ -466,6 +489,56 @@ type T = struct { X int }
 // new
 type T = struct { X, Y int }
 ```
+
+#### Type Parameters
+
+> The type parameters of a new generic function, method, type or alias
+> correspond to those of an old one if there are as many of them and the
+> constraint of each is the same as the old one or looser: every type that
+> satisfies the old constraint satisfies the new one. A change that only loosens constraints is
+> compatible, unless type inference can no longer use the constraint of a
+> function or method to infer its other type arguments.
+
+Client code can only supply type arguments, explicitly or by inference, so
+loosening a constraint cannot make one invalid. Changing
+```
+func Sum[T ~int | ~float64](xs ...T) T
+```
+to
+```
+func Sum[T ~int | ~int64 | ~float64](xs ...T) T
+```
+is compatible, but removing a type or adding a method to the constraint is not.
+
+The exception is a constraint whose types share an underlying type that
+mentions another type parameter, as in `[S ~[]E, E any]`, or that has a method
+that does, as in `[T interface{ Get() E }, E any]`. Type inference uses that
+type or method to infer type arguments, so a looser constraint without it can
+break calls that rely on inference:
+```
+// old
+func Clip[S ~[]E, E any](s S) S
+
+// new
+func Clip[S, E any](s S) S
+
+// client
+pkg.Clip([]int{1}) // fails in new because E cannot be inferred
+```
+Type arguments of generic types and aliases are never inferred, so the
+exception does not apply to them. The tool ignores a rarer case: loosening a constraint that is a
+single type without `~`, such as `[T int]` to `[T ~int]`, breaks a call like
+`pkg.F()` that infers `T` from the constraint alone.
+
+The tool is stricter than necessary in one case. It matches an unexported type
+in a constraint with the new type that the rest of the API makes it correspond
+to, or else with the new type of the same name. So renaming an unexported type
+that only appears in constraints, as in `[T u | string]` to `[T v | string]`, is
+reported as incompatible, though clients cannot refer to that type. The same
+holds if its only other use is a field of a generic type whose constraint uses
+it, as in `type G[T u | string] struct{ F u }`, because the fields of `G` are
+compared only if its constraint matches.
+
 ### Type Literal Compatibility
 
 Only five kinds of types can differ compatibly: defined types, structs,
@@ -567,6 +640,45 @@ method, the only way a client can implement it is to embed it.
 Adding a method is compatible in this case, because the embedding struct will
 continue to implement the interface. Adding a method also cannot break any call
 sites, since no program that compiles could have any such call sites.
+
+#### Constraints
+
+An interface whose type set is not described by its methods alone, because it
+has type terms or embeds `comparable`, can only be used as a constraint.
+
+> A new constraint interface is compatible with an old one if it is compatible
+> as an interface, and
+> 1. their type sets are the same, or
+> 2. clients cannot name the interface, and the new type set is looser, by the
+>    rules of "Type Parameters" above, or
+> 3. clients can name the interface, and every type it adds has a basic
+>    underlying type of the same kind as, and at least as large as, that of an
+>    old type. If the old types share an underlying type, the added ones must
+>    have it too.
+
+Clients can name an exported interface, or an unexported one that an exported
+alias denotes. A constraint they cannot name can only constrain the package's
+own type parameters. But clients can use one they can name to constrain their
+own, and their generic code can then use any operator, conversion or constant
+that is valid for every type in the type set. Adding a type can break that code:
+```
+// old
+type Number interface { ~float32 | ~float64 }
+
+// new
+type Number interface { ~float32 | ~float64 | ~int }
+
+// client
+func Half[T pkg.Number](x T) T { return x * 0.5 } // fails in new because 0.5 cannot be converted to int
+```
+A wider type of the same kind keeps all of those valid, for the reasons given in
+"Numeric Types," below. So adding `~int64` to `interface { ~int16 | ~int32 }` is
+compatible. Adding it to `interface { ~int32 }` is not, because operations like
+ranging over an integer need a single underlying type.
+
+Adding `comparable` to an interface whose types are all comparable, such as
+`interface { ~int | ~string }`, does not change its type set. Otherwise it removes
+types, or makes an interface with only methods unusable as an ordinary type.
 
 #### Structs
 
