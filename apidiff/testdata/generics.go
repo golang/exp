@@ -95,3 +95,26 @@ func GF1[U any](x U) U { return x }
 
 // i GF2: changed from func[T any](T) to func[T comparable](T)
 func GF2[T comparable](x T) {}
+
+// Changing a generic type that is also instantiated should report only once,
+// on the uninstantiated generic declaration.
+
+// old
+type InstChange[T any] struct {
+	X T
+}
+
+func (*InstChange[T]) M(T) {}
+
+var VInst InstChange[int]
+
+// new
+type InstChange[T any] struct {
+	// i InstChange.X: changed from T to bool
+	X bool
+}
+
+// i (*InstChange[T]).M: changed from func(T) to func(bool)
+func (*InstChange[T]) M(bool) {}
+
+var VInst InstChange[int]

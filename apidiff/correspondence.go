@@ -242,28 +242,23 @@ func (d *differ) establishCorrespondence(old *types.Named, new types.Type, env *
 			}
 			return oobj.Name() == nobj.Name() && opath == npath
 		}
-		// Two generic named types correspond if their type parameter lists correspond.
-		// Since one or the other of those lists will be empty, it doesn't hurt
-		// to check both.
 		if isInstantiated(old) {
-			if !isInstantiated(new) {
-				// old is an instantiated type but new is not; they cannot correspond.
-				return false
-			}
 			// Two instantiated types correspond if their origins correspond and
 			// their type argument lists correspond.
-			if !d.correspond(old.Origin(), new.Origin()) {
-				return false
-			}
-			if !d.typeListsCorrespond(old.TypeArgs(), newn.TypeArgs(), env) {
-				return false
-			}
-		} else {
-			var ok bool
-			env, ok = env.extend(old.TypeParams(), newn.TypeParams())
-			if !ok || !d.typeParamListsCorrespond(old.TypeParams(), newn.TypeParams(), env) {
-				return false
-			}
+			// Do not record instantiated types in correspondMap or call
+			// checkCompatibleDefined on them: their origins are checked below,
+			// and checking an instantiated type's method set can cause unbounded
+			// recursion when a generic method instantiates its receiver type
+			// (go.dev/issue/83666).
+			return isInstantiated(new) &&
+				d.correspond(old.Origin(), new.Origin()) &&
+				d.typeListsCorrespond(old.TypeArgs(), newn.TypeArgs(), env)
+		}
+		// Two generic named types correspond if their type parameter lists correspond.
+		var ok bool
+		env, ok = env.extend(old.TypeParams(), newn.TypeParams())
+		if !ok || !d.typeParamListsCorrespond(old.TypeParams(), newn.TypeParams(), env) {
+			return false
 		}
 	case *types.Basic:
 		if old.Obj().Pkg() != d.old {

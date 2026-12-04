@@ -289,7 +289,7 @@ func loadPackageWithGenericMethods(importPath, dir string) (*packages.Package, e
 		if err != nil {
 			return nil, err
 		}
-		f1, _ := parser.ParseFile(fset, filename, src, 0)
+		f1, _ := parser.ParseFile(fset, filename, src, parser.AllErrors)
 		if f1 == nil {
 			return nil, fmt.Errorf("failed to parse %s", filename)
 		}
