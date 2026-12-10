@@ -80,7 +80,7 @@ func BenchmarkPriorityQueue(b *testing.B) {
 	}
 
 	for b.Loop() {
-		h := NewIndexed(cmpTask, func(t *benchTask, i int) { t.index = i })
+		h := NewIndexed(cmpTask, func(t *benchTask) *int { return &t.index })
 
 		// Pool of tasks we can add/remove/modify.
 		// An index of -1 means that the task is not in the heap.

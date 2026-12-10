@@ -106,10 +106,13 @@ type intIndexed struct {
 	index int
 }
 
+func (ii *intIndexed) indexp() *int { return &ii.index }
+
 func TestItemDelete(t *testing.T) {
 	h := NewIndexed(func(a, b *intIndexed) int {
 		return cmp.Compare(a.value, b.value)
-	}, func(v *intIndexed, i int) { v.index = i })
+	}, (*intIndexed).indexp)
+
 	items := []*intIndexed{
 		{value: 1},
 		{value: 3},
@@ -143,7 +146,7 @@ func TestItemDelete(t *testing.T) {
 func TestFix(t *testing.T) {
 	h := NewIndexed(func(a, b *intIndexed) int {
 		return cmp.Compare(a.value, b.value)
-	}, func(v *intIndexed, i int) { v.index = i })
+	}, (*intIndexed).indexp)
 
 	items := []*intIndexed{
 		{value: 5},
@@ -175,7 +178,7 @@ func TestFix(t *testing.T) {
 func TestClear(t *testing.T) {
 	h := NewIndexed(func(a, b *intIndexed) int {
 		return cmp.Compare(a.value, b.value)
-	}, func(v *intIndexed, i int) { v.index = i })
+	}, (*intIndexed).indexp)
 
 	items := []*intIndexed{
 		{value: 5},
@@ -395,20 +398,21 @@ func TestLargeHeap(t *testing.T) {
 func TestIndexFuncNoAllocs(t *testing.T) {
 	h := NewIndexed(func(a, b *intIndexed) int {
 		return cmp.Compare(a.value, b.value)
-	}, func(v *intIndexed, i int) { v.index = i })
+	}, (*intIndexed).indexp)
 
 	items := make([]*intIndexed, 100)
 	for i := range items {
 		items[i] = &intIndexed{value: i}
 	}
+	orig := slices.Clone(items)
 	h.Init(items)
 
 	// Verify Delete requires no allocation.
 	allocs := testing.AllocsPerRun(5, func() {
-		h.Delete(items[50].index)
+		h.Delete(orig[50].index)
 		// Re-insert so we can delete again.
-		items[50].value = 50
-		h.Insert(items[50])
+		orig[50].value = 50
+		h.Insert(orig[50])
 	})
 	if allocs != 0 {
 		t.Errorf("Delete: got %v allocs, want 0", allocs)
@@ -469,7 +473,7 @@ func TestInit(t *testing.T) {
 	t.Run("with indexFunc", func(t *testing.T) {
 		h := NewIndexed(func(a, b *intIndexed) int {
 			return cmp.Compare(a.value, b.value)
-		}, func(v *intIndexed, i int) { v.index = i })
+		}, (*intIndexed).indexp)
 
 		items := []*intIndexed{
 			{value: 7},
@@ -503,7 +507,8 @@ func TestInit(t *testing.T) {
 	t.Run("empty with indexFunc", func(t *testing.T) {
 		h := NewIndexed(func(a, b *intIndexed) int {
 			return cmp.Compare(a.value, b.value)
-		}, func(v *intIndexed, i int) { v.index = i })
+		}, (*intIndexed).indexp)
+
 		h.Init(nil)
 		if h.Len() != 0 {
 			t.Errorf("Len() = %d, want 0", h.Len())
@@ -540,7 +545,7 @@ func TestInsertAll(t *testing.T) {
 	t.Run("with indexFunc appends to existing", func(t *testing.T) {
 		h := NewIndexed(func(a, b *intIndexed) int {
 			return cmp.Compare(a.value, b.value)
-		}, func(v *intIndexed, i int) { v.index = i })
+		}, (*intIndexed).indexp)
 
 		// Insert initial items.
 		initial := []*intIndexed{{value: 10}, {value: 20}}
@@ -583,7 +588,7 @@ func TestInsertAll(t *testing.T) {
 func TestChangeMinIndexed(t *testing.T) {
 	h := NewIndexed(func(a, b *intIndexed) int {
 		return cmp.Compare(a.value, b.value)
-	}, func(v *intIndexed, i int) { v.index = i })
+	}, (*intIndexed).indexp)
 
 	item1 := &intIndexed{value: 2, index: -1}
 	item2 := &intIndexed{value: 5, index: -1}
@@ -641,7 +646,8 @@ func TestClone(t *testing.T) {
 	// Clone on an indexed heap panics.
 	hi := NewIndexed(func(a, b *intIndexed) int {
 		return cmp.Compare(a.value, b.value)
-	}, func(v *intIndexed, i int) { v.index = i })
+	}, (*intIndexed).indexp)
+
 	if !panics(func() { hi.Clone() }) {
 		t.Error("Clone on indexed heap should panic")
 	}
@@ -651,7 +657,8 @@ func TestRemovedElementIndex(t *testing.T) {
 	newIndexedHeap := func(vals ...int) (*Heap[*intIndexed], []*intIndexed) {
 		h := NewIndexed(func(a, b *intIndexed) int {
 			return cmp.Compare(a.value, b.value)
-		}, func(v *intIndexed, i int) { v.index = i })
+		}, (*intIndexed).indexp)
+
 		items := make([]*intIndexed, len(vals))
 		for i, v := range vals {
 			items[i] = &intIndexed{value: v}
@@ -699,6 +706,159 @@ func TestRemovedElementIndex(t *testing.T) {
 		h.Delete(last.index)
 		if last.index != -1 {
 			t.Errorf("after Delete of last element, removed item index = %d, want -1", last.index)
+		}
+	})
+}
+
+func TestDetectDuplicates(t *testing.T) {
+	cmpItem := func(a, b *intIndexed) int {
+		return cmp.Compare(a.value, b.value)
+	}
+	newIndexed := func() *Heap[*intIndexed] {
+		return NewIndexed(cmpItem, (*intIndexed).indexp)
+	}
+
+	t.Run("Insert non-indexed allows duplicates", func(t *testing.T) {
+		h := New(cmpItem)
+		a := &intIndexed{value: 1}
+		if panics(func() {
+			h.Insert(a)
+			h.Insert(a)
+		}) {
+			t.Error("Insert duplicate on non-indexed heap panicked")
+		}
+	})
+
+	t.Run("Insert negative index", func(t *testing.T) {
+		// Exercises *p >= 0 being false (e.g. a previously removed element).
+		h := newIndexed()
+		a := &intIndexed{value: 1}
+		b := &intIndexed{value: 2}
+		h.Insert(a)
+		h.Insert(b)
+		removed := h.TakeMin()
+		if removed.index != -1 {
+			t.Fatalf("removed.index = %d, want -1", removed.index)
+		}
+		if panics(func() { h.Insert(removed) }) {
+			t.Error("Insert of removed element (index -1) panicked")
+		}
+	})
+
+	t.Run("Insert index at or past len", func(t *testing.T) {
+		// Exercises *p >= 0 true, *p < len(h.values) false.
+		h := newIndexed()
+		// Empty heap: *p == 0, len == 0.
+		a := &intIndexed{value: 1}
+		if panics(func() { h.Insert(a) }) {
+			t.Error("Insert into empty heap panicked")
+		}
+		// Non-empty heap: *p == 5, len == 1.
+		b := &intIndexed{value: 2, index: 5}
+		if panics(func() { h.Insert(b) }) {
+			t.Error("Insert with index >= len panicked")
+		}
+	})
+
+	t.Run("Insert in-range index with distinct pointer", func(t *testing.T) {
+		// Exercises *p >= 0 true, *p < len(h.values) true, p == h.index(h.values[*p]) false.
+		h := newIndexed()
+		h.Insert(&intIndexed{value: 1})
+		h.Insert(&intIndexed{value: 2})
+		// Fresh zero-valued item has index 0 (< len 2) but a distinct pointer.
+		if panics(func() { h.Insert(&intIndexed{value: 3}) }) {
+			t.Error("Insert of fresh item with index 0 panicked")
+		}
+		// Non-zero in-range index (1 < len 3) with a distinct pointer.
+		if panics(func() { h.Insert(&intIndexed{value: 4, index: 1}) }) {
+			t.Error("Insert of distinct item with in-range index 1 panicked")
+		}
+	})
+
+	t.Run("Insert duplicate", func(t *testing.T) {
+		// Exercises all three sub-conditions true.
+		h := newIndexed()
+		a := &intIndexed{value: 1}
+		b := &intIndexed{value: 2}
+		c := &intIndexed{value: 3}
+		h.Insert(a)
+		h.Insert(b)
+		h.Insert(c)
+		if !panics(func() { h.Insert(a) }) {
+			t.Error("Insert duplicate at index 0 should panic")
+		}
+		if !panics(func() { h.Insert(c) }) {
+			t.Error("Insert duplicate at non-zero index should panic")
+		}
+	})
+
+	t.Run("Insert shared index pointer", func(t *testing.T) {
+		var shared int
+		h := NewIndexed(cmpItem, func(*intIndexed) *int { return &shared })
+		h.Insert(&intIndexed{value: 1})
+		if !panics(func() { h.Insert(&intIndexed{value: 2}) }) {
+			t.Error("Insert with duplicate index pointer should panic")
+		}
+	})
+
+	t.Run("Init", func(t *testing.T) {
+		h := newIndexed()
+		a := &intIndexed{value: 1}
+		b := &intIndexed{value: 2}
+		if !panics(func() { h.Init([]*intIndexed{a, b, a}) }) {
+			t.Error("Init with duplicate element should panic")
+		}
+
+		h2 := New(cmpItem)
+		if panics(func() { h2.Init([]*intIndexed{a, b, a}) }) {
+			t.Error("Init with duplicate on non-indexed heap panicked")
+		}
+	})
+
+	t.Run("InsertAll duplicate within sequence", func(t *testing.T) {
+		h := newIndexed()
+		a := &intIndexed{value: 1}
+		b := &intIndexed{value: 2}
+		if !panics(func() { h.InsertAll(slices.Values([]*intIndexed{a, b, a})) }) {
+			t.Error("InsertAll with duplicate in sequence should panic")
+		}
+	})
+
+	t.Run("InsertAll duplicate with existing element", func(t *testing.T) {
+		h := newIndexed()
+		a := &intIndexed{value: 1}
+		b := &intIndexed{value: 2}
+		h.Insert(a)
+		if !panics(func() { h.InsertAll(slices.Values([]*intIndexed{b, a})) }) {
+			t.Error("InsertAll with element already in heap should panic")
+		}
+	})
+
+	t.Run("ChangeMin duplicate with existing element", func(t *testing.T) {
+		h := newIndexed()
+		a := &intIndexed{value: 1}
+		b := &intIndexed{value: 2}
+		h.Init([]*intIndexed{a, b})
+		if !panics(func() { h.ChangeMin(b) }) {
+			t.Error("ChangeMin with element already in heap should panic")
+		}
+	})
+
+	t.Run("ChangeMin with current minimum", func(t *testing.T) {
+		h := newIndexed()
+		a := &intIndexed{value: 1}
+		b := &intIndexed{value: 2}
+		h.Init([]*intIndexed{a, b})
+		// Modify the minimum in place, then replace it with itself.
+		a.value = 3
+		if panics(func() { h.ChangeMin(h.Min()) }) {
+			t.Fatal("ChangeMin with the current minimum panicked")
+		}
+		if got := h.Min(); got != b {
+			t.Errorf("Min() = %v, want %v", got, b)
+		}
+		if a.index != 1 || b.index != 0 {
+			t.Errorf("indexes = %d, %d; want 1, 0", a.index, b.index)
 		}
 	})
 }

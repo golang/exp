@@ -63,8 +63,8 @@ func Example_delete() {
 	compare := func(a, b *intWithIndex) int {
 		return cmp.Compare(a.value, b.value)
 	}
-	setIndex := func(v *intWithIndex, i int) { v.index = i }
-	h := heap.NewIndexed(compare, setIndex)
+	index := func(v *intWithIndex) *int { return &v.index }
+	h := heap.NewIndexed(compare, index)
 
 	item1 := &intWithIndex{value: 5}
 	item2 := &intWithIndex{value: 3}
@@ -88,7 +88,7 @@ func Example_delete() {
 }
 
 // This example uses an indexed heap to change
-// the values of heap elements.
+// the values of heap elements with [Heap.Fix].
 func Example_fix() {
 	type intWithIndex struct {
 		value int
@@ -98,8 +98,8 @@ func Example_fix() {
 	compare := func(a, b *intWithIndex) int {
 		return cmp.Compare(a.value, b.value)
 	}
-	setIndex := func(v *intWithIndex, i int) { v.index = i }
-	h := heap.NewIndexed(compare, setIndex)
+	index := func(v *intWithIndex) *int { return &v.index }
+	h := heap.NewIndexed(compare, index)
 
 	item1 := &intWithIndex{value: 5}
 	item2 := &intWithIndex{value: 3}

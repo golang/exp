@@ -27,7 +27,7 @@ func Example_priorityQueue() {
 	// Since Heap is a min-heap, we reverse the comparison.
 	pq := heap.NewIndexed(func(a, b *Item) int {
 		return cmp.Compare(b.priority, a.priority)
-	}, func(item *Item, i int) { item.index = i })
+	}, func(item *Item) *int { return &item.index })
 
 	// Some items and their priorities.
 	items := map[string]int{

@@ -30,9 +30,9 @@ import (
 //
 // Heap values must not be copied; use [Heap.Clone] instead.
 type Heap[T any] struct {
-	values   []T
-	compare  func(T, T) int
-	setIndex func(T, int)
+	values  []T
+	compare func(T, T) int
+	index   func(T) *int
 
 	_ internal.NoCopy
 }
@@ -48,17 +48,30 @@ func New[T any](compare func(T, T) int) *Heap[T] {
 	return &Heap[T]{compare: compare}
 }
 
-// NewIndexed creates a new [Heap] with the given comparison function and
-// index function. See [New] for the specification of the comparison function.
+// NewIndexed creates a new [Heap] whose elements keep track of their own current
+// position in the heap. Use an indexed heap when you need to remove or change the value of
+// an arbitrary element, not just the minimum, using the [Heap.Delete] and [Heap.Fix]
+// methods.
 //
-// The heap calls the index function with an element and its current index in
-// the heap whenever the element's position changes, or with -1 when the
-// element is removed.
-// It follows that the elements must be distinct from one another, so the index
-// function can use its first argument to determine which index to modify.
+// See [New] for the specification of the comparison function.
+//
+// The index function returns a pointer to the int variable that holds the
+// element's index in the heap. The Heap updates this variable to its new
+// index whenever the element moves, or to -1 when it is removed.
+// The function must always return a valid pointer, and it must return the same
+// pointer each time it is called with an element while that element remains
+// in the heap.
+//
+// The elements must be distinct from one another, so the index
+// function can use its argument to determine which index to modify.
+// Inserting an element with a duplicate pointer panics.
+// Two heaps must not share an element's index: an element may be in more
+// than one indexed heap at a time only if each heap's index function returns
+// a different pointer for it.
+//
 // Typically, elements are pointers to structs with a field for the index.
-func NewIndexed[T any](compare func(T, T) int, setIndex func(T, int)) *Heap[T] {
-	return &Heap[T]{compare: compare, setIndex: setIndex}
+func NewIndexed[T any](compare func(T, T) int, index func(T) *int) *Heap[T] {
+	return &Heap[T]{compare: compare, index: index}
 }
 
 // Init creates a heap from the slice.
@@ -69,19 +82,24 @@ func (h *Heap[T]) Init(s []T) {
 		panic("heap: Init: heap is not empty")
 	}
 	h.values = s
-	if h.setIndex != nil {
+	if h.index != nil {
 		for i, e := range s {
-			h.setIndex(e, i)
+			*h.index(e) = i
 		}
+		h.checkDuplicates()
 	}
+
 	h.heapify()
 }
 
 // Insert adds an element to the heap.
+// If the heap has an index function and the element is a duplicate of one
+// already in the heap, Insert panics.
 func (h *Heap[T]) Insert(value T) {
+	h.checkDuplicate(value)
 	h.values = append(h.values, value)
-	if h.setIndex != nil {
-		h.setIndex(value, len(h.values)-1)
+	if h.index != nil {
+		*h.index(value) = len(h.values) - 1
 	}
 	h.up(len(h.values) - 1)
 }
@@ -91,19 +109,43 @@ func (h *Heap[T]) Insert(value T) {
 // It is more efficient to call InsertAll on a long sequence than
 // it is to call [Heap.Insert] on each element of the sequence.
 func (h *Heap[T]) InsertAll(seq iter.Seq[T]) {
+	// TODO: optimization: if there are few elements, it's faster to call Insert on each one.
 	start := len(h.values)
 	h.values = slices.AppendSeq(h.values, seq)
 	if start == len(h.values) {
 		// Empty sequence.
 		return
 	}
-	// TODO: optimization: if there are few elements, it's faster to call up on each one.
-	if h.setIndex != nil {
+	if h.index != nil {
 		for i, e := range h.values[start:] {
-			h.setIndex(e, start+i)
+			*h.index(e) = start + i
 		}
+		h.checkDuplicates()
 	}
 	h.heapify()
+}
+
+func (h *Heap[T]) checkDuplicate(el T) {
+	if h.index == nil {
+		return
+	}
+	// el's index pointer is a duplicate if and only if the index it points
+	// to is in the heap, and the element there returns the identical pointer.
+	if p := h.index(el); *p >= 0 && *p < len(h.values) && p == h.index(h.values[*p]) {
+		panic("heap.Heap: bad index function or duplicate element")
+	}
+}
+
+// checkDuplicates checks for duplicate index pointers in h.values.
+// It should be called after assigning index values to the elements of h.values.
+func (h *Heap[T]) checkDuplicates() {
+	// If there are duplicates, then the second one will overwrite
+	// the correct index for the first.
+	for i, e := range h.values {
+		if *h.index(e) != i {
+			panic("heap.Heap: bad index function or duplicate element")
+		}
+	}
 }
 
 func (h *Heap[T]) heapify() {
@@ -134,9 +176,9 @@ func (h *Heap[T]) TakeMin() T {
 
 // Clear removes all elements from the heap.
 func (h *Heap[T]) Clear() {
-	if h.setIndex != nil {
+	if h.index != nil {
 		for _, v := range h.values {
-			h.setIndex(v, -1)
+			*h.index(v) = -1
 		}
 	}
 	clear(h.values)
@@ -149,15 +191,16 @@ func (h *Heap[T]) Len() int {
 }
 
 // Clone returns a new non-nil heap with the same values as h.
-// Clone panics if h was created with [NewIndexed].
+// Clone panics if h was created with [NewIndexed],
+// to avoid the copy sharing index variables with h.
 func (h *Heap[T]) Clone() *Heap[T] {
-	if h.setIndex != nil {
+	if h.index != nil {
 		panic("heap: Clone called on heap created with NewIndexed")
 	}
 	return &Heap[T]{
-		values:   slices.Clone(h.values),
-		compare:  h.compare,
-		setIndex: h.setIndex,
+		values:  slices.Clone(h.values),
+		compare: h.compare,
+		index:   h.index,
 	}
 }
 
@@ -194,8 +237,8 @@ func (h *Heap[T]) delete(i int) {
 	if n != i {
 		h.swap(i, n)
 	}
-	if h.setIndex != nil {
-		h.setIndex(h.values[n], -1)
+	if h.index != nil {
+		*h.index(h.values[n]) = -1
 	}
 	var zero T
 	h.values[n] = zero // allow GC
@@ -218,14 +261,22 @@ func (h *Heap[T]) Fix(i int) {
 }
 
 // ChangeMin replaces the minimum value in the heap with the given value.
-// It panics if the heap is empty.
+// The heap must not be empty.
+// If the heap has an index function, the value must not be a duplicate of an
+// element in the heap other than the minimum.
+// Replacing the minimum with itself is allowed, and is equivalent to
+// calling [Heap.Fix] with index 0.
 func (h *Heap[T]) ChangeMin(v T) {
 	if len(h.values) == 0 {
 		panic("heap: ChangeMin called on empty heap")
 	}
-	if h.setIndex != nil {
-		h.setIndex(h.values[0], -1)
-		h.setIndex(v, 0)
+	if h.index != nil {
+		// The minimum is being removed, so it is not a duplicate of v.
+		if h.index(v) != h.index(h.values[0]) {
+			h.checkDuplicate(v)
+		}
+		*h.index(h.values[0]) = -1
+		*h.index(v) = 0
 	}
 	h.values[0] = v
 	h.down(0)
@@ -269,8 +320,8 @@ func (h *Heap[T]) down(i int) bool {
 
 func (h *Heap[T]) swap(i, j int) {
 	h.values[i], h.values[j] = h.values[j], h.values[i]
-	if h.setIndex != nil {
-		h.setIndex(h.values[i], i)
-		h.setIndex(h.values[j], j)
+	if h.index != nil {
+		*h.index(h.values[i]) = i
+		*h.index(h.values[j]) = j
 	}
 }
