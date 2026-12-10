@@ -1,6 +1,6 @@
 github.com/google/go-cmp v0.6.0 h1:ofyhxvXcZhMsU5ulbFiLKl/XBFqE1GSq7atu8tAmTRI=
 github.com/google/go-cmp v0.6.0/go.mod h1:17dUlkBOakJ0+DkrSSNjCkIjxS6bF9zb3elmeNGIjoY=
-golang.org/x/exp/event v0.0.0-20261113113407-e3970619a1a4 h1:ppjgPbdYSgg7zMTQAf04LfYuw5ZfinR2ef6wb2wiUmc=
-golang.org/x/exp/event v0.0.0-20261113113407-e3970619a1a4/go.mod h1:2tHNSFESwQ577GdewuwUeiphsbCMtVLO85oljUBPbdc=
+golang.org/x/exp/event v0.0.0-20261206190424-7640f1e0f9bf h1:xU0HQlS48r6VtBJEcXwIiJ/erxXxB/yhKyDlhDeySgc=
+golang.org/x/exp/event v0.0.0-20261206190424-7640f1e0f9bf/go.mod h1:zRkWgYT3bub1WLX+QLv6Dfv7YQdiVLC+R13FRie2rVU=
 golang.org/x/xerrors v0.0.0-20240903120638-7835f813f4da h1:noIWHXmPHxILtqtCOPIhSt0ABwskkZKjD3bXGnZGpNY=
 golang.org/x/xerrors v0.0.0-20240903120638-7835f813f4da/go.mod h1:NDW/Ps6MPRej6fsCIbMTohpP40sJ/P/vI1MoTEGwX90=
