@@ -5,7 +5,6 @@
 package sorted
 
 import (
-	_ "encoding/json/v2"
 	"fmt"
 	"iter"
 	"strings"
@@ -25,8 +24,10 @@ import (
 // marshal Sets as if they were slices, into a JSON array.
 // It is not possible to unmarshal into a Set that was
 // not created with [NewSet], since it has no comparison function.
-// One solution is to use a custom [json.UnmarshalFromFunc] as an option to [json.Unmarshal].
-// For details, see the example on [hashed.Map.UnmarshalJSONFrom].
+// One solution is to use a custom [encoding/json/v2.UnmarshalFromFunc]
+// as an option to [encoding/json/v2.Unmarshal].
+// For details, see the example on
+// [golang.org/x/exp/collection/hashed.Map.UnmarshalJSONFrom].
 type Set[T any] struct {
 	m Map[T, struct{}]
 }
