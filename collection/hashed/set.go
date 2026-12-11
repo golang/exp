@@ -115,8 +115,8 @@ func (s *Set[E]) Contains(e E) bool {
 	return s.m.Contains(e)
 }
 
-// Insert adds the specified element to the set
-// (if no equal element is present),
+// Insert adds the specified element to the set,
+// replacing any equal element already present,
 // and reports whether the set grew.
 func (s *Set[E]) Insert(e E) bool {
 	pre := s.Len()

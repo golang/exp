@@ -89,8 +89,8 @@ func (s *Set[T]) Index(e T) int {
 	return s.m.Index(e)
 }
 
-// Insert adds the specified element to the set
-// (if no equivalent element is present),
+// Insert adds the specified element to the set,
+// replacing any equivalent element already present,
 // and reports whether the set grew.
 func (s *Set[T]) Insert(e T) bool {
 	_, present := s.m.Set(e, struct{}{})

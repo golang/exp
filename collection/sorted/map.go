@@ -117,6 +117,7 @@ func (m *Map[K, V]) Set(key K, val V) (old V, present bool) {
 	pos, parent := m.find(key)
 	if x := *pos; x != nil {
 		old = x.val
+		x.key = key
 		x.val = val
 		return old, true
 	}

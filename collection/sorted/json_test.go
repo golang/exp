@@ -391,8 +391,7 @@ func TestMapUnmarshalJSONEquivalentKeys(t *testing.T) {
 		t.Errorf("got error %v, want duplicate name error", err)
 	}
 
-	// The last duplicate value wins; sorted.Map.Set keeps the existing key when
-	// updating an equivalent key.
+	// The last duplicate wins.
 	for _, test := range []struct {
 		name      string
 		unmarshal func([]byte, any) error
@@ -408,19 +407,19 @@ func TestMapUnmarshalJSONEquivalentKeys(t *testing.T) {
 		if err := test.unmarshal([]byte(data), m); err != nil {
 			t.Fatalf("%s: %v", test.name, err)
 		}
-		if got, want := m.String(), "{Hello: 3, other: 4, WORLD: 2}"; got != want {
+		if got, want := m.String(), "{HELLO: 3, other: 4, world: 2}"; got != want {
 			t.Errorf("%s: got %s, want %s", test.name, got, want)
 		}
 	}
 
-	// A name is not a duplicate merely because it is
-	// equivalent to a key that is already in the map.
+	// An equivalent name replaces a key already in the map,
+	// as with Map.Set.
 	m = sorted.NewMap[string, int](caseInsensitive)
 	m.Set("HELLO", 0)
 	if err := json.Unmarshal([]byte(`{"hello":1,"world":2}`), m); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := m.String(), "{HELLO: 1, world: 2}"; got != want {
+	if got, want := m.String(), "{hello: 1, world: 2}"; got != want {
 		t.Errorf("got %s, want %s", got, want)
 	}
 }

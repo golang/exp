@@ -376,8 +376,8 @@ func TestMapUnmarshalJSONEquivalentKeys(t *testing.T) {
 		}
 	}
 
-	// A name is not a duplicate merely because it is
-	// equivalent to a key that is already in the map.
+	// An equivalent name replaces a key already in the map,
+	// as with Map.Set.
 	m = hashed.NewMap[string, int](caseInsensitive{})
 	m.Set("HELLO", 0)
 	if err := json.Unmarshal([]byte(`{"hello":1,"world":2}`), m); err != nil {

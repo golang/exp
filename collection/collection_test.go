@@ -118,8 +118,9 @@ type _AbstractSet[E any, S _AbstractSet[E, S]] interface {
 // others (e.g. set.Set) it is random; and for still others it may be
 // unspecified.
 //
-// Map.Set should replace an existing entry with an equivalent key.
-// This follows the built-in map: https://go.dev/play/p/pkH8kkFTuEg.
+// Map.Set and Set.Insert should replace an existing entry with an
+// equivalent key. This follows the built-in map:
+// https://go.dev/play/p/pkH8kkFTuEg.
 
 // -- conformance --
 

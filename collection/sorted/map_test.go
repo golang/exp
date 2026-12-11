@@ -193,6 +193,25 @@ func TestSet(t *testing.T) {
 	check(m.Set(1, 8))(5, true)
 }
 
+// TestSetReplacesEquivalentKey checks that Set replaces the stored key,
+// not just the value, when the given key is equivalent to one already
+// present. This follows the built-in map and matches hashed.Map.
+func TestSetReplacesEquivalentKey(t *testing.T) {
+	ci := func(x, y string) int { return cmp.Compare(strings.ToLower(x), strings.ToLower(y)) }
+	m := NewMap[string, int](ci)
+
+	if old, present := m.Set("Hello", 1); old != 0 || present {
+		t.Errorf(`Set("Hello", 1) = (%d, %t), want (0, false)`, old, present)
+	}
+	// Updating via an equivalent key replaces both the value and the key.
+	if old, present := m.Set("HELLO", 2); old != 1 || !present {
+		t.Errorf(`Set("HELLO", 2) = (%d, %t), want (1, true)`, old, present)
+	}
+	if got, want := m.String(), "{HELLO: 2}"; got != want {
+		t.Errorf("String() = %s, want %s", got, want)
+	}
+}
+
 // checkTreap checks m's key order, subtree sizes, parent pointers and heap order.
 func checkTreap(t *testing.T, m *Map[int, int]) {
 	t.Helper()
