@@ -5,169 +5,310 @@
 package hashed_test
 
 import (
+	"slices"
+	"strings"
 	"testing"
 
 	"golang.org/x/exp/collection/hashed"
 )
 
+// The tests in this file use the caseInsensitive hasher,
+// so that equivalent elements need not be identical strings.
+
+func setOf(elems ...string) *hashed.Set[string] {
+	s := hashed.NewSet(caseInsensitive{})
+	for _, e := range elems {
+		s.Insert(e)
+	}
+	return s
+}
+
+// elems returns the elements of s in sorted order.
+func elems(s *hashed.Set[string]) []string {
+	return slices.Sorted(s.All())
+}
+
 func TestSet(t *testing.T) {
-	// TODO: improve these witless LLM-generated tests.
-
-	// Helper to create a set from strings.
-	setOf := func(items ...string) *hashed.Set[string] {
-		s := hashed.NewSet(caseInsensitive{})
-		for _, item := range items {
-			s.Insert(item)
-		}
-		return s
+	s := setOf()
+	if n := s.Len(); n != 0 {
+		t.Errorf("empty set: Len() = %d, want 0", n)
+	}
+	if s.Contains("a") {
+		t.Error("empty set: Contains(a) = true, want false")
+	}
+	if s.Delete("a") {
+		t.Error("empty set: Delete(a) = true, want false")
 	}
 
-	// Helper to assert set contents.
-	check := func(t *testing.T, s *hashed.Set[string], want ...string) {
+	// Each step starts from the set left by the previous one.
+	for _, test := range []struct {
+		op   string // "insert" or "delete"
+		elem string
+		want bool     // the result of Insert or Delete
+		set  []string // the elements afterwards, sorted
+	}{
+		// A new element is added.
+		{"insert", "Hello", true, []string{"Hello"}},
+		// An equivalent element does not grow the set,
+		// but it replaces the stored element.
+		{"insert", "HELLO", false, []string{"HELLO"}},
+		// An unrelated element, which the deletes below must leave alone.
+		{"insert", "world", true, []string{"HELLO", "world"}},
+		// Delete removes the stored element equivalent to its argument.
+		{"delete", "hello", true, []string{"world"}},
+		{"delete", "hello", false, []string{"world"}},
+		// A deleted element can be inserted again.
+		{"insert", "hELLO", true, []string{"hELLO", "world"}},
+	} {
+		var got bool
+		if test.op == "insert" {
+			got = s.Insert(test.elem)
+		} else {
+			got = s.Delete(test.elem)
+		}
+		if got != test.want {
+			t.Fatalf("%s(%q) = %t, want %t", test.op, test.elem, got, test.want)
+		}
+		if got := elems(s); !slices.Equal(got, test.set) {
+			t.Fatalf("after %s(%q): elements %v, want %v", test.op, test.elem, got, test.set)
+		}
+		if got := s.Len(); got != len(test.set) {
+			t.Fatalf("after %s(%q): Len() = %d, want %d", test.op, test.elem, got, len(test.set))
+		}
+		if got, want := s.Contains(test.elem), test.op == "insert"; got != want {
+			t.Fatalf("after %s(%q): Contains(%q) = %t, want %t",
+				test.op, test.elem, test.elem, got, want)
+		}
+	}
+
+	s.Clear()
+	if n := s.Len(); n != 0 {
+		t.Errorf("after Clear: Len() = %d, want 0", n)
+	}
+	if s.Contains("hello") {
+		t.Error("after Clear: Contains(hello) = true, want false")
+	}
+}
+
+func TestSetDeleteFunc(t *testing.T) {
+	if setOf().DeleteFunc(func(string) bool { return true }) {
+		t.Error("DeleteFunc on an empty set = true, want false")
+	}
+
+	s := setOf("a", "B", "c", "D")
+	isUpper := func(e string) bool { return strings.ToUpper(e) == e }
+	if !s.DeleteFunc(isUpper) {
+		t.Error("DeleteFunc(isUpper) = false, want true")
+	}
+	if got, want := elems(s), []string{"a", "c"}; !slices.Equal(got, want) {
+		t.Errorf("after DeleteFunc(isUpper): %v, want %v", got, want)
+	}
+	if s.DeleteFunc(isUpper) {
+		t.Error("second DeleteFunc(isUpper) = true, want false")
+	}
+}
+
+func TestSetClone(t *testing.T) {
+	s := setOf("a", "b")
+	c := s.Clone()
+	c.Insert("c")
+	s.Delete("a")
+	if got, want := elems(s), []string{"b"}; !slices.Equal(got, want) {
+		t.Errorf("original = %v, want %v", got, want)
+	}
+	if got, want := elems(c), []string{"a", "b", "c"}; !slices.Equal(got, want) {
+		t.Errorf("clone = %v, want %v", got, want)
+	}
+	if !c.Contains("C") {
+		t.Error("clone.Contains(C) = false, want true")
+	}
+}
+
+func TestSetString(t *testing.T) {
+	for _, test := range []struct {
+		s    *hashed.Set[string]
+		want string
+	}{
+		{setOf(), "{}"},
+		{setOf("b"), "{b}"},
+		{setOf("b", "a"), "{a, b}"},
+	} {
+		if got := test.s.String(); got != test.want {
+			t.Errorf("String() = %s, want %s", got, test.want)
+		}
+	}
+}
+
+// TestSetAlgebra checks the set operations against a reference implementation
+// on every pair of sets drawn from six classes of equivalent strings.
+func TestSetAlgebra(t *testing.T) {
+	// The first spelling of each class is lower case.
+	classes := [][]string{
+		{"a", "A"}, {"b", "B"}, {"c", "C"}, {"d", "D"}, {"e", "E"},
+		{"k", "\u212a"}, // U+212A KELVIN SIGN
+	}
+	nsets := 1 << len(classes) // number of subsets of classes
+
+	// A reference set is a sorted slice of distinct lower-case strings,
+	// one for each class of equivalent elements.
+	type ref = []string
+
+	// refOf returns the reference set for the elements of s.
+	refOf := func(t *testing.T, s *hashed.Set[string]) ref {
 		t.Helper()
-		if got := s.Len(); got != len(want) {
-			t.Errorf("Len: got %d, want %d", got, len(want))
+		var r ref
+		for e := range s.All() {
+			r = append(r, strings.ToLower(e))
 		}
-		for _, w := range want {
-			if !s.Contains(w) {
-				t.Errorf("Contains(%q): got false, want true", w)
+		slices.Sort(r)
+		if len(slices.Compact(slices.Clone(r))) != len(r) {
+			t.Fatalf("set %v holds equivalent elements", s)
+		}
+		if len(r) != s.Len() {
+			t.Fatalf("set %v: All yields %d elements, Len() = %d", s, len(r), s.Len())
+		}
+		return r
+	}
+	// subset returns the set of the classes in mask, and its reference.
+	// Left operands spell each element with the first spelling of its class,
+	// right operands with the second, so that an operation that compared
+	// elements with == instead of the set's equivalence would fail.
+	subset := func(mask int, left bool) (*hashed.Set[string], ref) {
+		s := setOf()
+		var r ref
+		for i, class := range classes {
+			if mask&(1<<i) != 0 {
+				if left {
+					s.Insert(class[0])
+				} else {
+					s.Insert(class[1])
+				}
+				r = append(r, class[0])
 			}
 		}
-		// Also check that All() yields the expected items (ignoring order/case variants stored).
-		// Since we use case-insensitive equality, we can't strictly compare strings returned by All()
-		// against 'want' unless we normalize them. But here we just want to ensure size and presence.
-		count := 0
-		for range s.All() {
-			count++
+		return s, r
+	}
+	filter := func(r ref, keep func(string) bool) ref {
+		var res ref
+		for _, e := range r {
+			if keep(e) {
+				res = append(res, e)
+			}
 		}
-		if count != len(want) {
-			t.Errorf("All() yielded %d items, want %d", count, len(want))
+		return res
+	}
+	// Reference set operations. Results are sorted, since inputs are.
+	union := func(a, b ref) ref {
+		res := slices.Concat(a, b)
+		slices.Sort(res)
+		return slices.Compact(res)
+	}
+	intersection := func(a, b ref) ref {
+		return filter(a, func(e string) bool { return slices.Contains(b, e) })
+	}
+	difference := func(a, b ref) ref {
+		return filter(a, func(e string) bool { return !slices.Contains(b, e) })
+	}
+	symmetricDifference := func(a, b ref) ref {
+		return union(difference(a, b), difference(b, a))
+	}
+
+	checkEqual := func(t *testing.T, op string, a, b ref, got *hashed.Set[string], want ref) {
+		t.Helper()
+		if g := refOf(t, got); !slices.Equal(g, want) {
+			t.Errorf("%v %s %v = %v, want %v", a, op, b, g, want)
 		}
 	}
 
-	t.Run("Basics", func(t *testing.T) {
-		s := setOf("Red", "GREEN")
-		check(t, s, "RED", "green") // Case insensitive check
+	// Each operation comes in a functional form, which must not modify its
+	// arguments, and a mutating form, which modifies its receiver.
+	type op struct {
+		name string
+		ref  func(a, b ref) ref
+		fn   func(a, b *hashed.Set[string]) *hashed.Set[string]
+		with func(a, b *hashed.Set[string])
+	}
+	ops := []op{
+		{"∪", union, (*hashed.Set[string]).Union, (*hashed.Set[string]).UnionWith},
+		{"∩", intersection, (*hashed.Set[string]).Intersection, (*hashed.Set[string]).IntersectionWith},
+		{"−", difference, (*hashed.Set[string]).Difference, (*hashed.Set[string]).DifferenceWith},
+		{"△", symmetricDifference, (*hashed.Set[string]).SymmetricDifference, (*hashed.Set[string]).SymmetricDifferenceWith},
+	}
 
-		if s.Insert("red") {
-			t.Error("Insert(red) reported growth, want false (already present)")
-		}
+	for _, op := range ops {
+		t.Run(op.name, func(t *testing.T) {
+			for x := range nsets {
+				// Aliasing: both operands are the same set.
+				c, cr := subset(x, true)
+				checkEqual(t, op.name, cr, cr, op.fn(c, c), op.ref(cr, cr))
+				op.with(c, c)
+				checkEqual(t, op.name+"=", cr, cr, c, op.ref(cr, cr))
 
-		if !s.Delete("Green") {
-			t.Error("Delete(Green) reported missing, want present")
-		}
-		check(t, s, "RED")
+				for y := range nsets {
+					a, ar := subset(x, true)
+					b, br := subset(y, false)
+					want := op.ref(ar, br)
 
-		s.Clear()
-		check(t, s)
-	})
+					// Functional form: result is correct and arguments are unchanged.
+					checkEqual(t, op.name, ar, br, op.fn(a, b), want)
+					if g := refOf(t, a); !slices.Equal(g, ar) {
+						t.Errorf("%v %s %v modified receiver to %v", ar, op.name, br, g)
+					}
+					if g := refOf(t, b); !slices.Equal(g, br) {
+						t.Errorf("%v %s %v modified argument to %v", ar, op.name, br, g)
+					}
 
-	t.Run("UnicodeFolding", func(t *testing.T) {
-		// 'K' (0x4b), 'k' (0x6b), and Kelvin symbol 'K' (U+212A) should all fold to same.
-		s := setOf("K")
+					// Mutating form: receiver becomes the result, argument is unchanged.
+					op.with(a, b)
+					checkEqual(t, op.name+"=", ar, br, a, want)
+					if g := refOf(t, b); !slices.Equal(g, br) {
+						t.Errorf("%v %s= %v modified argument to %v", ar, op.name, br, g)
+					}
+				}
+			}
+		})
+	}
 
-		if s.Len() != 1 {
-			t.Errorf("Len: got %d, want 1", s.Len())
-		}
-
-		// Check presence of equivalent forms.
-		for _, w := range []string{"K", "k", "K"} {
-			if !s.Contains(w) {
-				t.Errorf("Contains(%q): got false, want true", w)
+	t.Run("Equal", func(t *testing.T) {
+		for x := range nsets {
+			a, ar := subset(x, true)
+			if !a.Equal(a) {
+				t.Errorf("%v.Equal(itself) = false", ar)
+			}
+			for y := range nsets {
+				b, br := subset(y, false)
+				if got, want := a.Equal(b), x == y; got != want {
+					t.Errorf("%v.Equal(%v) = %t, want %t", ar, br, got, want)
+				}
 			}
 		}
-
-		if s.Insert("\u212a") {
-			t.Error("Insert(Kelvin) reported growth, want false (already present as K)")
-		}
-	})
-
-	t.Run("SetAlgebra", func(t *testing.T) {
-		s1 := setOf("a", "b")
-		s2 := setOf("B", "c")
-
-		// Union: {a, b, c}
-		check(t, s1.Union(s2), "A", "B", "C")
-
-		// Intersection: {b}
-		check(t, s1.Intersection(s2), "b")
-
-		// Difference (s1 - s2): {a}
-		check(t, s1.Difference(s2), "a")
-
-		// SymmetricDifference: {a, c}
-		check(t, s1.SymmetricDifference(s2), "a", "c")
-	})
-
-	t.Run("MutationVariants", func(t *testing.T) {
-		// UnionWith
-		s := setOf("a")
-		s.UnionWith(setOf("B"))
-		check(t, s, "A", "b")
-
-		// IntersectionWith
-		s = setOf("a", "b")
-		s.IntersectionWith(setOf("B", "c"))
-		check(t, s, "b")
-
-		// DifferenceWith
-		s = setOf("a", "b", "c")
-		s.DifferenceWith(setOf("b", "d"))
-		check(t, s, "a", "c")
-
-		// SymmetricDifferenceWith
-		s = setOf("a", "b")
-		s.SymmetricDifferenceWith(setOf("b", "c"))
-		check(t, s, "a", "c")
-	})
-
-	t.Run("Clone", func(t *testing.T) {
-		s1 := setOf("a", "b")
-		s2 := s1.Clone()
-		check(t, s2, "a", "b")
-
-		s2.Insert("c")
-		check(t, s1, "a", "b") // s1 unchanged
-		check(t, s2, "a", "b", "c")
 	})
 
 	t.Run("Intersects", func(t *testing.T) {
-		s1 := setOf("a", "b")
-		s2 := setOf("B", "c")
-		s3 := setOf("d")
-
-		if !s1.Intersects(s2) {
-			t.Error("Intersects(s1, s2) got false, want true")
-		}
-		if s1.Intersects(s3) {
-			t.Error("Intersects(s1, s3) got true, want false")
-		}
-	})
-
-	t.Run("String", func(t *testing.T) {
-		// Just ensure it doesn't crash and looks roughly right.
-		// Output order is deterministic (sorted).
-		s := setOf("b", "A")
-		str := s.String()
-		if str != "{A, b}" && str != "{b, A}" {
-			t.Logf("String() = %q", str)
-		}
-	})
-
-	t.Run("Constructors", func(t *testing.T) {
-		s := hashed.NewSet(caseInsensitive{})
-		if s.Len() != 0 {
-			t.Error("new set should have Len 0")
-		}
-		if s.Contains("foo") {
-			t.Error("new set should not contain anything")
+		for x := range nsets {
+			a, ar := subset(x, true)
+			if got, want := a.Intersects(a), x != 0; got != want {
+				t.Errorf("%v.Intersects(itself) = %t, want %t", ar, got, want)
+			}
+			for y := range nsets {
+				b, br := subset(y, false)
+				want := x&y != 0
+				if got := a.Intersects(b); got != want {
+					t.Errorf("%v.Intersects(%v) = %t, want %t", ar, br, got, want)
+				}
+				if got := b.Intersects(a); got != want {
+					t.Errorf("%v.Intersects(%v) = %t, want %t", br, ar, got, want)
+				}
+			}
 		}
 	})
 }
 
 func TestNilSetPanics(t *testing.T) {
 	panics := func(name string, f func()) {
+		t.Helper()
 		defer func() {
+			t.Helper()
 			if r := recover(); r == nil {
 				t.Errorf("want panic for nil Set.%s", name)
 			}
