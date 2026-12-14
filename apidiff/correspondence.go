@@ -255,9 +255,18 @@ func (d *differ) establishCorrespondence(old *types.Named, new types.Type, env *
 				d.typeListsCorrespond(old.TypeArgs(), newn.TypeArgs(), env)
 		}
 		// Two generic named types correspond if their type parameter lists correspond.
+		//
+		// A constraint can refer to the type being declared, as in
+		//	type T[P T[P]] interface{ M() P }
+		// so checking the constraints can lead back here with the same types.
+		// To avoid unbounded recursion, record the correspondence provisionally
+		// before checking the constraints, and remove it if the check fails
+		// (go.dev/issue/84053).
+		d.correspondMap.Set(old, new)
 		var ok bool
 		env, ok = env.extend(old.TypeParams(), newn.TypeParams())
 		if !ok || !d.typeParamListsCorrespond(old.TypeParams(), newn.TypeParams(), env) {
+			d.correspondMap.Delete(old)
 			return false
 		}
 	case *types.Basic:

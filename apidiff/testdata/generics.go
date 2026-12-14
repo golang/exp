@@ -118,3 +118,32 @@ type InstChange[T any] struct {
 func (*InstChange[T]) M(bool) {}
 
 var VInst InstChange[int]
+
+// A type parameter constraint may refer to the generic type being declared
+// (go.dev/issue/84053).
+
+// both
+type SelfRef[T SelfRef[T]] interface{ Foo() T }
+
+// old
+type SelfRef2[T SelfRef2[T]] interface{ Foo() T }
+
+// new
+// i SelfRef2: changed from SelfRef2[T SelfRef2[T]] to SelfRef2[T any]
+type SelfRef2[T any] interface{ Foo() T }
+
+// old
+type SelfRef3[T SelfRef3[T]] interface{ Foo() T }
+
+// new
+type SelfRef3[T SelfRef3[T]] interface {
+	Foo() T
+	// i SelfRef3[T SelfRef3[T]].Bar: added
+	Bar()
+}
+
+// Constraints may also be mutually recursive.
+
+// both
+type MutRef1[T MutRef2[T]] interface{ Foo() T }
+type MutRef2[T MutRef1[T]] interface{ Foo() T }
