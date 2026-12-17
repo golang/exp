@@ -6,6 +6,7 @@ package heap
 
 import (
 	"cmp"
+	"math"
 	"slices"
 	"testing"
 )
@@ -173,6 +174,29 @@ func TestFix(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Errorf("after Fix, got = %v, want %v", got, want)
 	}
+}
+
+func TestDownOverflow(t *testing.T) {
+	// 2*i + 1 overflows int when i > math.MaxInt/2.
+	t.Run("at leaf", func(t *testing.T) {
+		h := &Heap[struct{}]{
+			values:  make([]struct{}, math.MaxInt/2+2),
+			compare: func(struct{}, struct{}) int { return 0 },
+		}
+		if h.down(math.MaxInt/2 + 1) {
+			t.Error("down returned true for leaf node")
+		}
+	})
+
+	t.Run("after descending", func(t *testing.T) {
+		h := &Heap[struct{}]{
+			values:  make([]struct{}, math.MaxInt),
+			compare: func(struct{}, struct{}) int { return -1 },
+		}
+		if !h.down(math.MaxInt/2 - 1) {
+			t.Error("down returned false when child was smaller")
+		}
+	})
 }
 
 func TestClear(t *testing.T) {
@@ -583,6 +607,104 @@ func TestInsertAll(t *testing.T) {
 			t.Errorf("after empty InsertAll, Len=%d, Min=%d; want 1, 1", h.Len(), h.Min())
 		}
 	})
+
+	t.Run("sizes", func(t *testing.T) {
+		// InsertAll calls Insert on the first elements of the sequence,
+		// up to a tenth of the heap's size, and heapifies if there are more.
+		// Exercise sequences on both sides of that boundary.
+		for _, n := range []int{0, 1, 9, 10, 11, 100, 1000} {
+			for _, m := range []int{0, 1, 2, n / 10, n/10 + 1, n, 2*n + 1} {
+				h := NewIndexed(func(a, b *intIndexed) int {
+					return cmp.Compare(a.value, b.value)
+				}, (*intIndexed).indexp)
+				// Use descending values, so that each new element
+				// has to move to the root.
+				next := n + m
+				newItems := func(k int) []*intIndexed {
+					items := make([]*intIndexed, k)
+					for i := range items {
+						items[i] = &intIndexed{value: next}
+						next--
+					}
+					return items
+				}
+				h.Init(newItems(n))
+				h.InsertAll(slices.Values(newItems(m)))
+
+				if h.Len() != n+m {
+					t.Fatalf("n=%d, m=%d: Len = %d, want %d", n, m, h.Len(), n+m)
+				}
+				i := 0
+				for item := range h.All() {
+					if item.index != i {
+						t.Fatalf("n=%d, m=%d: element at %d has index %d", n, m, i, item.index)
+					}
+					i++
+				}
+				want := 1
+				for item := range h.Drain() {
+					if item.value != want {
+						t.Fatalf("n=%d, m=%d: Drain yielded %d, want %d", n, m, item.value, want)
+					}
+					want++
+				}
+			}
+		}
+	})
+
+	t.Run("overflow", func(t *testing.T) {
+		// When len(h.values) is near math.MaxInt, len + len/10 overflows int.
+		// Using struct{} lets us construct a max-length slice without allocating.
+		t.Run("empty sequence", func(t *testing.T) {
+			h := &Heap[struct{}]{
+				values: make([]struct{}, math.MaxInt),
+				compare: func(struct{}, struct{}) int {
+					t.Fatal("compare called during empty InsertAll")
+					return 0
+				},
+			}
+			h.InsertAll(slices.Values([]struct{}(nil)))
+			if h.Len() != math.MaxInt {
+				t.Fatalf("Len = %d, want %d", h.Len(), math.MaxInt)
+			}
+		})
+
+		t.Run("empty sequence indexed", func(t *testing.T) {
+			h := &Heap[struct{}]{
+				values: make([]struct{}, math.MaxInt),
+				compare: func(struct{}, struct{}) int {
+					t.Fatal("compare called during empty InsertAll")
+					return 0
+				},
+				index: func(struct{}) *int {
+					t.Fatal("index called during empty InsertAll")
+					return nil
+				},
+			}
+			h.InsertAll(slices.Values([]struct{}(nil)))
+			if h.Len() != math.MaxInt {
+				t.Fatalf("Len = %d, want %d", h.Len(), math.MaxInt)
+			}
+		})
+
+		t.Run("one element", func(t *testing.T) {
+			calls := 0
+			h := &Heap[struct{}]{
+				values: make([]struct{}, math.MaxInt-1, math.MaxInt),
+				compare: func(struct{}, struct{}) int {
+					calls++
+					if calls > 100 {
+						t.Fatal("too many comparisons; InsertAll unexpectedly called heapify")
+					}
+					return 0
+				},
+			}
+			h.InsertAll(slices.Values([]struct{}{{}}))
+			if h.Len() != math.MaxInt {
+				t.Fatalf("Len = %d, want %d", h.Len(), math.MaxInt)
+			}
+		})
+	})
 }
 
 func TestChangeMinIndexed(t *testing.T) {
@@ -831,6 +953,28 @@ func TestDetectDuplicates(t *testing.T) {
 		h.Insert(a)
 		if !panics(func() { h.InsertAll(slices.Values([]*intIndexed{b, a})) }) {
 			t.Error("InsertAll with element already in heap should panic")
+		}
+	})
+
+	t.Run("InsertAll duplicate in larger heap", func(t *testing.T) {
+		// With 20 elements in the heap, InsertAll calls Insert on the
+		// first two elements of the sequence and heapifies for the rest.
+		// A duplicate must be detected in either part.
+		for _, pos := range []int{0, 1, 2, 4} {
+			h := newIndexed()
+			var items []*intIndexed
+			for i := range 20 {
+				items = append(items, &intIndexed{value: i})
+			}
+			h.Init(slices.Clone(items))
+			seq := make([]*intIndexed, 5)
+			for i := range seq {
+				seq[i] = &intIndexed{value: 100 + i}
+			}
+			seq[pos] = items[7]
+			if !panics(func() { h.InsertAll(slices.Values(seq)) }) {
+				t.Errorf("InsertAll with existing element at position %d should panic", pos)
+			}
 		}
 	})
 

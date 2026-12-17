@@ -82,14 +82,7 @@ func (h *Heap[T]) Init(s []T) {
 		panic("heap: Init: heap is not empty")
 	}
 	h.values = s
-	if h.index != nil {
-		for i, e := range s {
-			*h.index(e) = i
-		}
-		h.checkDuplicates()
-	}
-
-	h.heapify()
+	h.heapify(0)
 }
 
 // Insert adds an element to the heap.
@@ -109,20 +102,27 @@ func (h *Heap[T]) Insert(value T) {
 // It is more efficient to call InsertAll on a long sequence than
 // it is to call [Heap.Insert] on each element of the sequence.
 func (h *Heap[T]) InsertAll(seq iter.Seq[T]) {
-	// TODO: optimization: if there are few elements, it's faster to call Insert on each one.
+	// Re-establishing the heap property for the whole heap takes time
+	// proportional to its size, so for a sequence that is short relative to
+	// the heap it is much faster to call Insert on each element.
+	// The length of the sequence isn't known in advance, so call Insert until
+	// the heap has grown by a tenth, then append the rest and heapify.
 	start := len(h.values)
-	h.values = slices.AppendSeq(h.values, seq)
-	if start == len(h.values) {
-		// Empty sequence.
+	remaining := start / 10
+	for v := range seq {
+		if remaining > 0 {
+			h.Insert(v)
+			remaining--
+			start++
+		} else {
+			h.values = append(h.values, v)
+		}
+	}
+	if len(h.values) == start {
+		// Nothing was appended.
 		return
 	}
-	if h.index != nil {
-		for i, e := range h.values[start:] {
-			*h.index(e) = start + i
-		}
-		h.checkDuplicates()
-	}
-	h.heapify()
+	h.heapify(start)
 }
 
 func (h *Heap[T]) checkDuplicate(el T) {
@@ -148,7 +148,15 @@ func (h *Heap[T]) checkDuplicates() {
 	}
 }
 
-func (h *Heap[T]) heapify() {
+// heapify establishes the heap property for h, assuming elements before
+// start already have valid indexes.
+func (h *Heap[T]) heapify(start int) {
+	if h.index != nil {
+		for i, e := range h.values[start:] {
+			*h.index(e) = start + i
+		}
+		h.checkDuplicates()
+	}
 	for i := len(h.values)/2 - 1; i >= 0; i-- {
 		h.down(i)
 	}
@@ -302,7 +310,7 @@ func (h *Heap[T]) down(i int) bool {
 	i0 := i
 	for {
 		lc := 2*i + 1
-		if lc >= n {
+		if lc >= n || lc < 0 { // lc < 0 after int overflow
 			break
 		}
 		child := lc // left child
