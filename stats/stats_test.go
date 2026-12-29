@@ -118,6 +118,12 @@ func TestMedian(t *testing.T) {
 		{"contains nan", []float64{1, math.NaN()}, math.NaN()},
 		{"contains +inf", []float64{1, 2, math.Inf(1)}, 2},
 		{"contains -inf", []float64{1, 2, math.Inf(-1)}, 1},
+		{"median is +inf", []float64{1, math.Inf(1), math.Inf(1)}, math.Inf(1)},
+		{"median is -inf", []float64{math.Inf(-1), math.Inf(-1), 5}, math.Inf(-1)},
+		{"only +inf", []float64{math.Inf(1), math.Inf(1)}, math.Inf(1)},
+		{"between -inf and finite", []float64{math.Inf(-1), 1}, math.Inf(-1)},
+		{"between finite and +inf", []float64{1, math.Inf(1)}, math.Inf(1)},
+		{"between -inf and +inf", []float64{math.Inf(-1), math.Inf(1)}, math.NaN()},
 	}
 
 	for _, tc := range tests {
@@ -185,6 +191,21 @@ func TestQuantiles(t *testing.T) {
 			"contains +inf and -inf",
 			[]float64{1.0, math.Inf(1), 0.0, -0.0000001, 2, math.Inf(-1)},
 			[]float64{0.25, 0.5, 0.75}, []float64{-0.000000075, 0.5, 1.75},
+		},
+		{
+			"extremes are infinite",
+			[]float64{math.Inf(1), 1, math.Inf(-1)},
+			[]float64{0, 1}, []float64{math.Inf(-1), math.Inf(1)},
+		},
+		{
+			"single infinity",
+			[]float64{math.Inf(1)},
+			[]float64{0, 0.5, 1}, []float64{math.Inf(1), math.Inf(1), math.Inf(1)},
+		},
+		{
+			"quantiles next to infinities",
+			[]float64{math.Inf(-1), 1, 2, math.Inf(1)},
+			[]float64{0.1, 0.9}, []float64{math.Inf(-1), math.Inf(1)},
 		},
 		{
 			"contains nan",

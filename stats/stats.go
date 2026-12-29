@@ -185,7 +185,15 @@ func Quantiles[F, Q ~float64](values []F, quantiles ...Q) []F {
 func hyndmanFanR7[F ~float64](values []F, q F) F {
 	h := F(len(values)-1)*q + 1
 	// the h-th smallest of len(vals) values is at fn(h)-1.
-	return values[floor(h-1)] + (h-F(math.Floor(float64(h))))*(values[ceil(h-1)]-values[floor(h-1)])
+	lo, hi := values[floor(h-1)], values[ceil(h-1)]
+	frac := h - F(math.Floor(float64(h)))
+	switch {
+	case lo == hi:
+		return lo
+	case math.IsInf(float64(lo), 0) || math.IsInf(float64(hi), 0):
+		return (1-frac)*lo + frac*hi
+	}
+	return lo + frac*(hi-lo)
 }
 
 // ceil returns the integer value of [math.Ceil].
